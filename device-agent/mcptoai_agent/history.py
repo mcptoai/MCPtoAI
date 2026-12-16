@@ -6,6 +6,7 @@ legacy ``cloud_chat_*`` action names for backwards compatibility; this module
 maps those requests to the selected history provider.
 """
 from __future__ import annotations
+from .user_agent import AGENT_USER_AGENT
 
 import json
 import os
@@ -19,7 +20,7 @@ from typing import Any
 import httpx
 
 from .auth import get_access_token
-from .config import Settings
+from .config import Settings, history_choice
 from .paths import config_dir
 
 
@@ -75,7 +76,7 @@ class MCPtoAIHistoryProvider(HistoryProvider):
     async def _request(self, method: str, path: str = "", *, body: dict | None = None) -> Any:
         token = await get_access_token(self.cfg)
         url = self.cfg.server_url.rstrip("/") + "/api/chats/" + path.lstrip("/")
-        async with httpx.AsyncClient(timeout=15) as http:
+        async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=15) as http:
             response = await http.request(
                 method,
                 url,
@@ -306,13 +307,8 @@ def selected_history_provider_name(cfg: Settings) -> str:
             live_settings = raw
     except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError):
         pass
-    value = str(
-        os.getenv("MCPTOAI_HISTORY_PROVIDER")
-        or live_settings.get("history_provider")
-        or cfg.user_settings.get("history_provider")
-        or "mcptoai"
-    ).strip().lower()
-    return value if value in {"mcptoai", "local"} else "mcptoai"
+    # A stale startup snapshot must not authorize cloud storage after settings loss.
+    return history_choice(os.getenv("MCPTOAI_HISTORY_PROVIDER") or live_settings.get("history_provider"))
 
 
 def history_provider(cfg: Settings) -> HistoryProvider:
@@ -342,6 +338,10 @@ async def handle_history_request(cfg: Settings, req: dict) -> dict:
                 model=str(req.get("model") or ""),
             )
         elif action == "cloud_chat_add_message":
+            # Son yazıcı sınırı: geçici (tarayıcı kaynaklı) işaretli içerik hiçbir geçmiş sağlayıcısına yazılmaz.
+            from .browser_context import is_ephemeral_record
+            if is_ephemeral_record(req):
+                return {"ok": False, "error": "browser_ephemeral_not_persisted"}
             data = await provider.add_message(
                 str(req.get("session_id") or ""),
                 role=str(req.get("role") or ""),

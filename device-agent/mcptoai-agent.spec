@@ -68,7 +68,7 @@ quiet_exe = EXE(
     pyz, a.scripts, [], exclude_binaries=True,
     name='mcptoai-agent-background', debug=False,
     bootloader_ignore_signals=False, strip=False, upx=True,
-    console=False, disable_windowed_traceback=False,
+    console=False, disable_windowed_traceback=True,
 ) if sys.platform == 'win32' else None
 coll = COLLECT(
     exe,

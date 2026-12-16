@@ -14,12 +14,13 @@ def _user_settings()->dict:
     try:
         data=json.loads((config_dir()/'settings.json').read_text())
         return data if isinstance(data,dict) else {}
-    except (FileNotFoundError,json.JSONDecodeError):
+    except (OSError, ValueError):
         return {}
 USER_SETTINGS=_user_settings()
-def save_user_settings(data: dict) -> None:
-    path=config_dir()/"settings.json"; path.parent.mkdir(parents=True,exist_ok=True)
-    tmp=path.with_suffix(".json.tmp"); tmp.write_text(json.dumps(data,indent=2)); os.chmod(tmp,0o600); tmp.replace(path)
+def save_user_settings(data: dict) -> dict:
+    from mcptoai_core.user_settings import update_user_settings
+    return update_user_settings(config_dir() / "settings.json", data)
+
 
 # Yalnızca cihazın kendisinden değiştirilebilen izinler. settings.json'dan ayrı tutulur:
 # o dosyaya relay üzerinden gelen istekler de yazabildiği için, bu izinlerin güvenliği
@@ -83,13 +84,17 @@ def _roots() -> list[Path]:
     home=Path.home()
     return [(home/n).resolve() for n in ("Desktop","Documents","Downloads")]
 
+def history_choice(value) -> str:
+    return "mcptoai" if isinstance(value, str) and value.strip().lower() == "mcptoai" else "local"
+
+
 @dataclass(frozen=True)
 class Settings:
     user_settings: dict = field(default_factory=lambda: dict(USER_SETTINGS))
     provider: str = field(default_factory=lambda: str(os.getenv("MCPTOAI_PROVIDER") or USER_SETTINGS.get("provider") or "anthropic"))
     model: str = field(default_factory=lambda: str(os.getenv("MCPTOAI_MODEL") or USER_SETTINGS.get("model") or ("deepseek-v4.1-flash" if str(os.getenv("MCPTOAI_PROVIDER") or USER_SETTINGS.get("provider") or "anthropic") == "evren" else "claude-sonnet-5")))
     openai_base_url: str|None = field(default_factory=lambda: os.getenv("MCPTOAI_OPENAI_BASE_URL") or USER_SETTINGS.get("openai_base_url") or None)
-    history_provider: str = field(default_factory=lambda: str(os.getenv("MCPTOAI_HISTORY_PROVIDER") or USER_SETTINGS.get("history_provider") or "mcptoai"))
+    history_provider: str = field(default_factory=lambda: history_choice(os.getenv("MCPTOAI_HISTORY_PROVIDER") or USER_SETTINGS.get("history_provider")))
     allowed_roots: list[Path] = field(default_factory=_roots)
     # Terminal komutları ve uzun süreli görevler: varsayılan kapalı; yalnızca cihazdan açılır.
     enable_shell: bool = field(default_factory=lambda: _bool("MCPTOAI_ENABLE_SHELL") or local_permission("shell"))

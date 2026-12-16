@@ -55,8 +55,10 @@ def to_input(messages: list[dict]) -> list[dict]:
 def request_payload(model: str, system: str, messages: list[dict], tools: list[ToolSpec]) -> dict:
     payload={'model':model,'instructions':system,'input':to_input(messages),'store':False,'stream':True}
     if tools:
+        from ..browser_authorization import RESERVED_BROWSER_TOOLS as BROWSER_TOOLS
         payload['tools']=[{'type':'function','name':t.name,'description':t.description,
-                           'parameters':t.input_schema} for t in tools]
+                           'parameters':t.input_schema,
+                           **({'strict':False} if t.name in BROWSER_TOOLS else {})} for t in tools]
     return payload
 
 

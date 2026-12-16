@@ -12,6 +12,7 @@ function set(bundled,installed){
   return m.status(res);
 }
 try{
+  for(const [a,b,want] of [["0.2.17rc2","0.2.17",-1],["0.2.17-rc.2","0.2.17",-1],["0.2.15","0.2.17",-1],["0.2.17","0.2.17",0],["0.2.17","0.2.17rc2",1],["0.2.17rc2","0.2.17-rc.2",0]])assert.equal(m.compareVersions(a,b),want,a+" vs "+b);
   assert.equal(set({version:'0.1.5',sha256:'b'},{version:'0.1.5',sha256:'a'}).updateAvailable,true,'aynı sürüm, farklı özet: yeniden kurulmalı');
   assert.equal(set({version:'0.1.5',sha256:'a'},{version:'0.1.5',sha256:'a'}).updateAvailable,false,'aynı derleme: kurulmamalı');
   assert.equal(set({version:'0.1.6',sha256:'a'},{version:'0.1.5',sha256:'a'}).updateAvailable,true,'yeni sürüm: kurulmalı');

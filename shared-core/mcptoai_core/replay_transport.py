@@ -25,7 +25,11 @@ async def send_replay_events(socket, is_current: Callable[[], bool], mode, curso
             if not is_current():
                 return cursor, sent, False
             try:
-                await socket.send(json.dumps({**envelope, 'replay': mode}, ensure_ascii=False, default=str))
+                # 5F-E: replay_prev_seq, bu olaydan önce gönderilen olayın (ilkinde istemcinin
+                # imlecinin) sıra numarasıdır. Geçici/budanmış olayların bıraktığı boşluğun
+                # meşru olduğunu istemciye bildirir; 'sparse_replay_v1' bildiren Agent'larda kullanılır.
+                await socket.send(json.dumps({**envelope, 'replay': mode, 'replay_prev_seq': cursor},
+                                             ensure_ascii=False, default=str))
             except asyncio.CancelledError:
                 raise
             except Exception:

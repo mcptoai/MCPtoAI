@@ -15,6 +15,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import jwt
+from .user_agent import AGENT_USER_AGENT
 
 AUTH = 'https://auth.openai.com'
 RESOURCE = 'https://api.openai.com/v1'
@@ -63,7 +64,7 @@ def host_id():
 
 def request_json(url, *, data=None, bearer=None):
     """Kimlik bilgilerini hata mesajına dahil etmeden HTTP JSON isteği yap."""
-    headers = {'Accept': 'application/json'}
+    headers = {'Accept': 'application/json', 'User-Agent': AGENT_USER_AGENT}
     if bearer:
         headers['Authorization'] = 'Bearer ' + bearer
     if data is not None:

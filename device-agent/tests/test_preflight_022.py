@@ -54,9 +54,12 @@ class FindProvider(Provider):
   return AssistantTurn(text='Finished')
 
 def test_find_files_skips_protected_children(tmp_path):
- (tmp_path/'okay.txt').write_text('safe')
- blocked=tmp_path/'.ssh';blocked.mkdir();(blocked/'hidden.txt').write_text('example')
- cfg=replace(settings,allowed_roots=[tmp_path]);session=AgentSession(cfg,FindProvider(tmp_path),build_server(cfg));events=[]
+ # The autouse vault fixture creates a synthetic HOME with protected AppData
+ # under tmp_path. Scan only the explicit search fixture, not that unrelated home.
+ root=tmp_path/'search';root.mkdir()
+ (root/'okay.txt').write_text('safe')
+ blocked=root/'.ssh';blocked.mkdir();(blocked/'hidden.txt').write_text('example')
+ cfg=replace(settings,allowed_roots=[root]);session=AgentSession(cfg,FindProvider(root),build_server(cfg));events=[]
  async def emit(e):events.append(e)
  async def approve(*_):return True
  asyncio.run(session.run('Search',approve,emit))

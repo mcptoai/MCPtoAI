@@ -11,7 +11,7 @@ def session(model, text):
     layers.l0.append({'content': 'System priority'})
     layers.l1.append({'content': 'Verified observation', 'source': 'local tool', 'observed_at': '2026-11-16T10:00:00+00:00', 'verified': True})
     layers.l3.append({'content': 'Historical summary', 'verified': False})
-    return SimpleNamespace(provider=SimpleNamespace(name='openai', model=model), history=[{'role': 'user', 'content': text}], context_layers=layers, context_summarizer=IncrementalSummarizer(layers))
+    return SimpleNamespace(provider=SimpleNamespace(name='openai', model=model), history=[{'role': 'user', 'content': text}], context_layers=layers, context_summarizer=IncrementalSummarizer(layers), activity_session_id='sid', activity_provider='openai')
 
 
 def test_model_switch_retains_history_layers_and_recalculates_budget():

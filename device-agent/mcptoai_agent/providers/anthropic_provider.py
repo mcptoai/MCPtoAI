@@ -15,7 +15,10 @@ class AnthropicProvider(Provider):
 
     def __init__(self, api_key: str, model: str) -> None:
         super().__init__(api_key, model)
-        self.client = AsyncAnthropic(api_key=api_key, http_client=resilient_http_client(DefaultAsyncHttpxClient))
+        http_client = resilient_http_client(DefaultAsyncHttpxClient)
+        # Kapı kancalı istemci kurulamadıysa SDK'nın kendi (kancasız) yeniden denemeleri kapatılır.
+        self.client = AsyncAnthropic(api_key=api_key, http_client=http_client,
+                                     **({} if http_client is not None else {"max_retries": 0}))
 
     async def list_models(self) -> list[dict]:
         """Discover models available to this Anthropic API key via /v1/models."""
@@ -81,6 +84,8 @@ class AnthropicProvider(Provider):
         return out
 
     async def complete(self, system: str, messages: list[dict], tools: list[ToolSpec]) -> AssistantTurn:
+        from ..provider_guard import ensure_provider_request_allowed
+        ensure_provider_request_allowed()
         resp = await self.client.messages.create(
             model=self.model,
             max_tokens=16000,  # düşünen modeller bütçeyi düşünmeye harcayıp metinsiz bitebiliyordu

@@ -18,7 +18,7 @@ function setup({stdout='',stderr='',exit=0,reject=false,timeout=false}={}){
   process:{env:{}},
   shell:{openExternal:url=>{opened.push(url);return reject?Promise.reject(Error('no browser')):Promise.resolve()}},
   BrowserWindow:{getAllWindows:()=>[{webContents:{send:(...args)=>sent.push(args)}}]},
-  readSettings:()=>({}),writeSettings:()=>{},
+  readSettings:()=>({}),updateSettings:()=>({ok:true}),
   setTimeout:(fn,ms)=>{assert.equal(ms,10000);return timeout?setImmediate(fn):1},clearTimeout:()=>{},
   console,URL,Buffer,setImmediate
  };

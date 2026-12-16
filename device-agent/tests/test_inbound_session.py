@@ -51,7 +51,13 @@ def test_activity_metadata_excludes_bytes(tmp_path):
         'summary', 'timestamp_utc', 'permission_decision', 'duration_ms',
         'provider', 'model', 'schema_version', 'session_id', 'turn_id',
     }
-    assert payload['target_display'] == str(session.target)
+    import os
+    if os.name == 'nt':
+        # The current redaction policy hides Windows absolute user paths.
+        assert payload['target_display'] == '[CONTENT HIDDEN]'
+        assert str(session.target) not in str(payload)
+    else:
+        assert payload['target_display'] == str(session.target)
     assert payload['phase'] == 'requested'
     assert payload['summary'] == 'Tool requested'
     assert payload['permission_decision'] is None

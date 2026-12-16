@@ -62,6 +62,7 @@ def test_symlinked_parent_rejected_even_after_approval(tmp_path):
     stage.close()
 
 
+@pytest.mark.skipif(__import__('os').name == 'nt', reason='POSIX commit origin-mark simulation; native NTFS tests below')
 def test_origin_marking_macos_and_windows(tmp_path, monkeypatch):
     import mcptoai_agent.inbound_transfer as mod
     data = b'hello'
@@ -108,6 +109,7 @@ def test_origin_marking_macos_and_windows(tmp_path, monkeypatch):
     assert calls[-1] == b'[ZoneTransfer]\r\nZoneId=3\r\n'
 
 
+@pytest.mark.skipif(__import__('os').name == 'nt', reason='POSIX quarantine failure simulation; native NTFS rollback test below')
 def test_origin_mark_failure_removes_file(tmp_path, monkeypatch):
     import mcptoai_agent.inbound_transfer as mod
     data = b'hello'
@@ -167,3 +169,36 @@ def test_disguised_executable_and_macro_office_rejected(tmp_path):
     stage.append(data)
     with pytest.raises(ValueError):stage.commit(approved=True,revalidate=lambda:True)
     assert not target.exists()
+
+
+@pytest.mark.skipif(__import__('os').name != 'nt', reason='Windows native handle rollback')
+def test_windows_native_motw_failure_rolls_back(tmp_path, monkeypatch):
+    import os
+    data = b'hello'
+    target = tmp_path / 'download.txt'
+    stage = InboundStaging(expected_size=len(data), sha256=hashlib.sha256(data).hexdigest(), target=target)
+    stage.append(data)
+    original = os.fsync
+    calls = []
+    def fail_second(fd):
+        calls.append(fd)
+        if len(calls) == 2:
+            raise OSError('simulated ADS flush failure')
+        return original(fd)
+    monkeypatch.setattr(os, 'fsync', fail_second)
+    with pytest.raises(OSError, match='simulated ADS flush failure'):
+        stage.commit(approved=True, revalidate=lambda: True)
+    assert len(calls) == 2
+    assert not target.exists()
+
+
+@pytest.mark.skipif(__import__('os').name != 'nt', reason='Windows native exclusive create')
+def test_windows_native_collision_preserves_existing_file(tmp_path):
+    data = b'new'
+    target = tmp_path / 'download.txt'
+    target.write_bytes(b'old')
+    stage = InboundStaging(expected_size=len(data), sha256=hashlib.sha256(data).hexdigest(), target=target)
+    stage.append(data)
+    with pytest.raises(FileExistsError):
+        stage.commit(approved=True, revalidate=lambda: True)
+    assert target.read_bytes() == b'old'

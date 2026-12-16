@@ -7,6 +7,7 @@
 """
 
 from __future__ import annotations
+from .user_agent import AGENT_USER_AGENT
 
 import asyncio
 import time
@@ -190,7 +191,7 @@ def device_ws_proof(device_id: str) -> dict[str,str]:
 
 async def ensure_device_public_key(cfg: Settings, access_token: str, device_id: str) -> None:
     key=_device_public_key_b64(create=False)
-    async with httpx.AsyncClient(timeout=20) as http:
+    async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=20) as http:
         r=await http.put(f"{cfg.server_url.rstrip('/')}/api/devices/{device_id}/public-key/",headers={"Authorization":f"Bearer {access_token}"},json={"public_key":key})
         if r.status_code == 404:
             removed = False
@@ -248,7 +249,7 @@ async def device_login(cfg: Settings) -> str:
         raise RuntimeError("AUTH0_DOMAIN / AUTH0_DEVICE_CLIENT_ID / AUTH0_AUDIENCE eksik")
 
     base = f"https://{cfg.auth0_domain}"
-    async with httpx.AsyncClient(timeout=20) as http:
+    async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=20) as http:
         r = await http.post(f"{base}/oauth/device/code", data={
             "client_id": cfg.auth0_device_client_id,
             "scope": "openid profile offline_access",
@@ -313,7 +314,7 @@ async def register_device(cfg: Settings, access_token: str | None = None) -> str
         return existing
     system = platform_module.system().lower()
     platform_name = {"darwin": "macos", "windows": "windows", "linux": "linux"}.get(system, "linux")
-    async with httpx.AsyncClient(timeout=20) as http:
+    async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=20) as http:
         r = await http.post(
             f"{cfg.server_url.rstrip('/')}/api/devices/register/",
             headers={"Authorization": f"Bearer {token}"},
@@ -344,7 +345,7 @@ async def get_access_token(cfg: Settings) -> str:
         refresh_token = bundle.get("refresh_token")
         if not refresh_token:
             raise RuntimeError("Cihaz henüz eşleştirilmedi. Önce: python -m mcptoai_agent login")
-        async with httpx.AsyncClient(timeout=REFRESH_HTTP_TIMEOUT) as http:
+        async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=REFRESH_HTTP_TIMEOUT) as http:
             r = await http.post(f"https://{cfg.auth0_domain}/oauth/token", data={
                 "grant_type": "refresh_token", "client_id": cfg.auth0_device_client_id,
                 "refresh_token": refresh_token, "audience": cfg.auth0_audience,
@@ -388,7 +389,7 @@ async def disconnect_device(cfg: Settings) -> None:
     try:
         if device_id:
             token=await get_access_token(cfg)
-            async with httpx.AsyncClient(timeout=20) as http:
+            async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=20) as http:
                 r=await http.delete(f"{cfg.server_url.rstrip('/')}/api/devices/{device_id}/",headers={"Authorization":f"Bearer {token}"})
                 if r.status_code not in {204,404}:
                     r.raise_for_status()

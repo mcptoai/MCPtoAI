@@ -1,5 +1,6 @@
 """Outbound WebSocket client for MCPtoAI relay. No inbound port is opened."""
 from __future__ import annotations
+from .user_agent import AGENT_USER_AGENT
 
 from mcptoai_core.documents import DocumentError
 from mcptoai_core.chat_attachments import ChatAttachments
@@ -8,6 +9,7 @@ import asyncio
 import sys, collections, json, logging, random, uuid, os, time, hashlib
 from urllib.parse import urlparse, parse_qs
 import websockets
+from websockets.exceptions import ConnectionClosed
 import os
 from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
@@ -20,7 +22,7 @@ from .auth import DeviceRemovedError, get_access_token, mark_device_removed, reg
 from .config import Settings
 from .providers import make_provider, ToolSpec
 from .tools import build_server
-from .mcp_config import load_rules, save_rules, state as mcp_state, custom_servers, add_server, update_server, remove_server
+from .mcp_config import load_rules, load_permission_generation, save_rules, state as mcp_state, custom_servers, add_server, update_server, remove_server
 from .policy import ToolPolicy, Decision
 from .reliability import MessageReceiptStore
 from .event_journal import EventJournal
@@ -34,6 +36,37 @@ from .history import selected_history_provider_name
 # Paket dosyaları çalışırken değiştirildiğinde (aynı sürümle yeniden kurulum) PyInstaller arşivi
 # eski konumlardan okunur ve bozuk veri döner. Bu durumda agent yeniden başlatılmalıdır.
 STALE_BUNDLE_EXIT_CODE=75
+
+
+# S1-B 5C: geçici (tarayıcı kaynaklı) olayın relay projeksiyonu. Allowlist: içerik, argüman,
+# önizleme, Activity, model/sağlayıcı kimliği ve serbest metin çıkmaz. İlk kanal Desktop Local
+# Chat olduğundan web'e yalnızca "cihazda gösterildi" bilgisi gider.
+EPHEMERAL_RELAY_NOTICE="This reply used the local browser and is shown only on the device."
+_EPHEMERAL_TOOL_STATUS=frozenset({"completed","failed","blocked","denied"})
+_EPHEMERAL_DONE_REASONS=frozenset({"browser_context_invalidated"})
+def _relay_projection(event):
+    typ=event.get("type")
+    base={"type":typ,"ephemeral":True,"persist":False}
+    if typ=="text":
+        return {**base,"text":EPHEMERAL_RELAY_NOTICE}
+    if typ=="done":
+        if event.get("reason") in _EPHEMERAL_DONE_REASONS: base["reason"]=event["reason"]
+        return base
+    if typ in ("tool_request","tool_result"):
+        from .browser_authorization import RESERVED_BROWSER_TOOLS as BROWSER_TOOLS
+        eid=str(event.get("id") or "")
+        name=str(event.get("name") or "")
+        # Yalnızca uygulamanın ürettiği kanonik biçim (evt_ + 16 küçük hex) kabul edilir.
+        import re as _re
+        out={**base,"id":eid if _re.fullmatch(r"evt_[0-9a-f]{16}",eid) else "",
+             "name":name if name in BROWSER_TOOLS else "unknown_tool"}
+        if typ=="tool_result":
+            out["status"]=event.get("status") if event.get("status") in _EPHEMERAL_TOOL_STATUS else "failed"
+            out["is_error"]=bool(event.get("is_error"))
+        return out
+    if typ=="error":
+        return {**base,"message":"BROWSER_CONTEXT_ERROR"}
+    return None
 
 
 def _is_stale_bundle_error(exc):
@@ -75,7 +108,7 @@ from mcptoai_core.session_state import (expire_idle_sessions as _expire_idle_ses
 
 class RelayClient:
     def __init__(self,cfg:Settings,receipt_store:MessageReceiptStore|None=None):
-        self.cfg=cfg; self.sessions={}; self._session_last_used={}; self.pending_approvals={}; self.ws=None; self._mcp_discovery_task=None; self._remote_tool_specs={}; self._remote_tool_map={}; self._mcp_discovered=None; self._mcp_discovered_at=0.0; self._ipc_server=None; self._stdio_runtimes={}
+        self.cfg=cfg; self.sessions={}; self._session_last_used={}; self.pending_approvals={}; self.ws=None; self._mcp_discovery_task=None; self._remote_tool_specs={}; self._remote_tool_map={}; self._mcp_discovered=None; self._mcp_discovered_at=0.0; self._oauth_pending_server_ids=set(); self._ipc_server=None; self._stdio_runtimes={}
         # Bağlantı yokken üretilen sohbet olayları (ilerleme, onay isteği, son yanıt) burada
         # bekler ve yeniden bağlanınca sırayla gönderilir; en eskiler taşarsa düşer.
         self._outbox=collections.deque(maxlen=500)
@@ -169,7 +202,7 @@ class RelayClient:
                 token=await get_access_token(self.cfg)
                 device_id=await register_device(self.cfg, token)
                 relay_url=_relay_url(self.cfg.relay_url, self.cfg.server_url, device_id)
-                headers={"Authorization":f"Bearer {token}",**device_ws_proof(device_id)}
+                headers={"Authorization":f"Bearer {token}","User-Agent":AGENT_USER_AGENT,**device_ws_proof(device_id)}
                 async with _open_relay(websockets.connect, relay_url, headers) as ws:
                     self.ws=ws; delay=1
                     await self._send_hello()
@@ -198,7 +231,7 @@ class RelayClient:
                 logger.error("Device was removed server-side; reconnect loop stopped until explicit re-pair: %s",exc)
                 # Remain idle and generate zero network traffic. Explicit pairing/restart wakes us.
                 await asyncio.Event().wait()
-            except websockets.exceptions.ConnectionClosed as exc:
+            except ConnectionClosed as exc:
                 await self._interrupt_inbound_uploads()
                 self.ws=None
                 if getattr(exc,"code",None)==4404:
@@ -219,7 +252,7 @@ class RelayClient:
                 sleep_for,delay=_reconnect_delay(delay,self.cfg.reconnect_max_seconds,random.random())
                 await asyncio.sleep(sleep_for)
     async def _send_hello(self):
-        capabilities=["event_replay_v1","message_dedupe_v1","turn_replay_v1","replay_complete_v1","turn_cancel_v1","activity_settings_v1","activity_metadata_v1","activity_list_v1"]
+        capabilities=["event_replay_v1","message_dedupe_v1","turn_replay_v1","replay_complete_v1","sparse_replay_v1","turn_cancel_v1","activity_settings_v1","activity_metadata_v1","activity_list_v1"]
         # Never advertise on desktop or unattended Linux. Web hides upload for
         # old agents, absent local TTY or unpaired devices.
         if ((sys.platform == 'linux' and os.getenv('MCPTOAI_INBOUND_UPLOAD_CLI') == '1')
@@ -246,6 +279,22 @@ class RelayClient:
 
     async def _send_event(self,session_id,event,turn_id=None):
         sid=str(session_id or "")
+        if event.get("persist") is False or event.get("ephemeral") is True:
+            # S1-B 5C: tarayıcı kaynaklı geçici olay. Bellek günlüğü, tur deposu (replay),
+            # kalıcı günlük ve outbox'a girmez; WebSocket'e yalnızca içeriksiz güvenli
+            # metadata gider. Bağlantı yoksa kuyruğa alınmaz, düşer.
+            safe=_relay_projection(event)
+            if turn_id is not None and event.get("type")=="done":
+                turn=self._turn_state.get(sid)
+                if turn and turn["id"]==turn_id: turn["active"]=False
+            if safe is None or not self.ws: return
+            seq=self._event_seq.get(sid,0)+1; self._event_seq[sid]=seq
+            envelope=_event_envelope(sid,seq,self._event_epoch,safe,time.time(),turn_id)
+            try:
+                await self.ws.send(json.dumps(envelope,ensure_ascii=False,default=str))
+            except Exception:
+                logger.warning("Ephemeral relay event dropped (not queued)")
+            return
         seq=self._event_seq.get(sid,0)+1; self._event_seq[sid]=seq
         envelope=_event_envelope(sid,seq,self._event_epoch,event,time.time(),turn_id)
         if turn_id is not None:
@@ -315,6 +364,17 @@ class RelayClient:
             if self._replay_tasks.get(sid) is current: self._replay_tasks.pop(sid,None)
 
     async def _send(self,event):
+        # Savunma (5C): geçici olay zarfı hiçbir koşulda outbox'a giremez ve ham hâliyle
+        # gönderilmez. İç olay kapalı şemayla yeniden projekte edilir; bilinmeyen tür düşer.
+        inner=event.get("event") if isinstance(event,dict) else None
+        if isinstance(inner,dict) and (inner.get("persist") is False or inner.get("ephemeral") is True):
+            safe=_relay_projection(inner)
+            if safe is None or not self.ws: return
+            projected={k:event[k] for k in ("type","session_id","seq","event_epoch","turn_id","recorded_at") if k in event}
+            projected["event"]=safe
+            try: await self.ws.send(json.dumps(projected,ensure_ascii=False,default=str))
+            except Exception: logger.warning("Ephemeral relay event dropped (not queued)")
+            return
         data=json.dumps(event,ensure_ascii=False,default=str)
         if self.ws:
             try:
@@ -446,10 +506,10 @@ class RelayClient:
             if action == 'set_recording':
                 if type(msg.get('enabled')) is not bool:
                     raise ValueError('Invalid recording setting')
-                settings = dict(self.cfg.user_settings or {})
-                settings['activity_recording_enabled'] = msg['enabled']
-                await asyncio.to_thread(save_user_settings, settings)
-                self.cfg.user_settings = settings
+                settings = await asyncio.to_thread(
+                    save_user_settings, {'activity_recording_enabled': msg['enabled']})
+                self.cfg.user_settings.clear()
+                self.cfg.user_settings.update(settings)
                 for session in self.sessions.values():
                     recorder = getattr(session, '_activity', None)
                     if recorder is not None:
@@ -604,7 +664,7 @@ class RelayClient:
             self._inbound_grants.pop(tid,None)
             getattr(self, '_saved_chat_pending', {}).pop(tid,None)
             self._inbound.cancel(tid)
-            await self._send({'type':'file_result','transfer_id':tid,'status':'failed','ok':False,'reason':('invalid_upload_state' if getattr(exc,'kind',None)=='approval' or str(exc)=='inbound_local_grant_invalid' else 'device_error' if isinstance(exc,PermissionError) and getattr(exc,'operation',None) in ('mkdirat','openat_root','openat_nofollow','validate_post_mkdir') else 'invalid_subfolder' if isinstance(exc,(ValueError,PermissionError,NotADirectoryError,FileExistsError)) and (getattr(exc,'kind',None)=='subfolder' or str(exc).startswith('subfolder_') or str(exc).startswith('subfolder')) else 'invalid_workspace' if isinstance(exc,(FileNotFoundError,PermissionError)) else 'file_exists' if isinstance(exc,FileExistsError) else 'invalid_size' if isinstance(exc,ValueError) and 'size' in str(exc).lower() else 'device_error')})
+            await self._send({'type':'file_result','transfer_id':tid,'status':'failed','ok':False,'reason':('invalid_upload_state' if getattr(exc,'kind',None)=='approval' or str(exc)=='inbound_local_grant_invalid' else 'device_error' if isinstance(exc,PermissionError) and getattr(exc,'operation',None) in ('mkdirat','openat_root','openat_nofollow','validate_post_mkdir','nt_create_directory','nt_open_child') else 'invalid_subfolder' if isinstance(exc,(ValueError,PermissionError,NotADirectoryError,FileExistsError)) and (getattr(exc,'kind',None)=='subfolder' or str(exc).startswith('subfolder_') or str(exc).startswith('subfolder')) else 'invalid_workspace' if isinstance(exc,(FileNotFoundError,PermissionError)) else 'file_exists' if isinstance(exc,FileExistsError) else 'invalid_size' if isinstance(exc,ValueError) and 'size' in str(exc).lower() else 'device_error')})
 
     async def _handle(self,msg):
         typ=msg.get("type")
@@ -685,6 +745,7 @@ class RelayClient:
 
     async def _discover_mcp_tools(self, allow_oauth_prompt=False):
         found={}
+        self._oauth_pending_server_ids=set()
         active_ids={s.get("id") for s in custom_servers() if s.get("enabled",True)}
         for sid in list(self._stdio_runtimes):
             if sid not in active_ids:
@@ -703,7 +764,7 @@ class RelayClient:
                     oauth_state={"value":None}
                     async def redirect_handler(url):
                         if not allow_oauth_prompt:
-                            raise RuntimeError("MCP authorization expired; reconnect this MCP server from the MCP settings.")
+                            raise RuntimeError("MCP authorization required; reconnect this MCP server from MCP settings.")
                         oauth_state["value"]=(parse_qs(urlparse(url).query).get("state") or [None])[0]
                         await self._send({"type":"mcp_oauth_required","server_id":server["id"],"server_name":server.get("name"),"authorization_url":url})
                     async def callback_handler():
@@ -711,7 +772,7 @@ class RelayClient:
                         if not state: raise RuntimeError("OAuth state missing")
                         endpoint=OAUTH_CALLBACK_URL
                         deadline=asyncio.get_running_loop().time()+120
-                        async with httpx.AsyncClient(timeout=10) as client:
+                        async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=10) as client:
                             register=await client.post(endpoint,json={"state":state})
                             register.raise_for_status()
                             while asyncio.get_running_loop().time()<deadline:
@@ -723,6 +784,46 @@ class RelayClient:
                                 await asyncio.sleep(1)
                         raise TimeoutError("OAuth callback timed out")
                     metadata=oauth_metadata_for(server)
+                    # Passive Agent must never register a new OAuth client or open
+                    # an authorization flow without a previously persisted token.
+                    # Only the user-initiated discover-mcp CLI performs first login.
+                    if not allow_oauth_prompt:
+                        from .mcp_oauth import FileTokenStorage
+                        existing=await FileTokenStorage(server["id"]).get_tokens()
+                        if existing is None:
+                            # Some Streamable HTTP servers are public and need
+                            # no OAuth. Probe WITHOUT an auth provider: a 401
+                            # becomes authorization_pending, not dynamic client
+                            # registration in the background Agent.
+                            try:
+                                async with streamablehttp_client(server["url"],headers=headers,timeout=20,auth=None) as public_streams:
+                                    async with ClientSession(public_streams[0],public_streams[1]) as public_session:
+                                        await public_session.initialize()
+                                        public_tools=await public_session.list_tools()
+                                        found[server["id"]]=[t.name for t in public_tools.tools]
+                                        self._cache_remote_tools(server,public_tools.tools)
+                                continue
+                            except Exception as unauthenticated_error:
+                                def unauthorized(err):
+                                    pending=[err];seen=set()
+                                    while pending:
+                                        value=pending.pop()
+                                        if id(value) in seen:continue
+                                        seen.add(id(value))
+                                        status=getattr(getattr(value,'response',None),'status_code',None)
+                                        if status in (401,403):return True
+                                        if any(x in str(value).lower() for x in ('401 unauthorized','403 forbidden','http_status_error')):return True
+                                        pending.extend(getattr(value,'exceptions',()) or ())
+                                        for ex in (getattr(value,'__cause__',None),getattr(value,'__context__',None)):
+                                            if ex is not None:pending.append(ex)
+                                    return False
+                                if unauthorized(unauthenticated_error):
+                                    logger.info("MCP authorization pending for %s",server.get("name"))
+                                    self._oauth_pending_server_ids.add(server["id"])
+                                else:
+                                    logger.warning("Unauthenticated MCP connection failed for %s: %s",server.get("name"),type(unauthenticated_error).__name__)
+                                found[server["id"]]=[]
+                            continue
                     storage=await prepare_oauth_storage(server)
                     auth=oauth_provider_for(server,metadata,storage,redirect_handler,callback_handler)
                     async with streamablehttp_client(server["url"],headers=headers,timeout=20,auth=auth) as streams:
@@ -825,13 +926,14 @@ class RelayClient:
         aliases=self._server_aliases()
         for session in self.sessions.values():
             session.remote_tools=list(specs)
-            session.policy=ToolPolicy(rules={**base_rules, **remote_rules})
+            session.policy=ToolPolicy(rules={**base_rules, **remote_rules},rule_provider=lambda tool: load_rules().get(tool),
+                                      generation_provider=load_permission_generation)
             session.server_aliases=aliases
 
     async def _send_mcp_state(self, force=False):
         # Render configured servers immediately. Discovery is cached so opening
         # pages or reconnecting the relay does not repeatedly handshake every MCP.
-        await self._send({"type":"mcp_state",**mcp_state(self._mcp_discovered)})
+        await self._send({"type":"mcp_state",**mcp_state(self._mcp_discovered,pending_ids=self._oauth_pending_server_ids)})
         now=asyncio.get_running_loop().time()
         if not force and self._mcp_discovered is not None and now-self._mcp_discovered_at < 300:
             return
@@ -841,7 +943,7 @@ class RelayClient:
             discovered=await self._mcp_discovery_task
             self._mcp_discovered=discovered; self._mcp_discovered_at=asyncio.get_running_loop().time()
             self._refresh_session_remote_tools()
-            await self._send({"type":"mcp_state",**mcp_state(discovered)})
+            await self._send({"type":"mcp_state",**mcp_state(discovered,pending_ids=self._oauth_pending_server_ids)})
         except Exception as exc:
             logger.warning("MCP discovery task failed: %s",exc)
         finally:
@@ -856,6 +958,7 @@ class RelayClient:
                 raise PermissionError("Local stdio MCP servers must be added on this device.")
             # Kasa yazımı kilit bekleyebilir; olay döngüsünü bloklamamak için thread'de çalışır.
             await asyncio.to_thread(add_server,msg.get("name") or "",msg.get("command") or "",msg.get("args") or [],msg.get("env") or {},msg.get("transport") or "streamable-http",msg.get("url") or "",msg.get("headers") or {})
+            self._invalidate_pending_permissions()
             self.sessions.clear(); await self._send_mcp_state()
         except Exception as exc:
             await self._send({"type":"mcp_state","error":f"{type(exc).__name__}: {exc}",**mcp_state()})
@@ -873,6 +976,7 @@ class RelayClient:
                 patch.pop(key,None)
         await asyncio.to_thread(update_server,server_id,patch)
         await self._close_stdio(server_id)
+        self._invalidate_pending_permissions()
         self.sessions.clear(); await self._send_mcp_state()
 
     async def _remove_mcp_server(self,msg):
@@ -882,7 +986,22 @@ class RelayClient:
             await self._send({"type":"mcp_state","error":"PermissionError: Local stdio MCP servers must be removed on this device.",**mcp_state()}); return
         await asyncio.to_thread(remove_server,server_id)
         await self._close_stdio(server_id)
+        self._invalidate_pending_permissions()
         self.sessions.clear(); await self._send_mcp_state()
+
+    def _invalidate_pending_permissions(self):
+        """A permission change invalidates remembered grants and outstanding approvals.
+
+        Approval futures resolve False instead of being cancelled, so the
+        original request cannot turn an old allow into an execution.
+        """
+        for session in self.sessions.values():
+            session.policy.invalidate_permissions()
+        for aid, entry in list(self.pending_approvals.items()):
+            future, _session_id = entry
+            if not future.done():
+                future.set_result(False)
+        self.pending_approvals.clear()
 
     async def _update_mcp_config(self,msg):
         server_id=msg.get("server_id")
@@ -911,7 +1030,14 @@ class RelayClient:
                     if value in ("deny","confirm","auto"):
                         safe[name]=value
                 await asyncio.to_thread(update_server,server_id,{"tools":safe})
-            self.sessions.clear()
+            self._invalidate_pending_permissions()
+            # Keep active turns alive, but never retain a stale permission snapshot.
+            refreshed=load_rules()
+            for session in self.sessions.values():
+                for tool in list(session.policy.rules):
+                    if tool in refreshed:
+                        session.policy.rules[tool]=refreshed[tool]
+                session.policy.session_grants.clear()
             await self._send_mcp_state()
         except Exception as exc:
             await self._send({"type":"mcp_state","error":f"{type(exc).__name__}: {exc}",**mcp_state()})
@@ -929,8 +1055,13 @@ class RelayClient:
         if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+",model) or len(model)>160:
             await self._send({"type":"media_settings","error":"Invalid Replicate model slug"}); return
         from .config import save_user_settings
-        current=dict(self.cfg.user_settings or {}); current["replicate_image_model"]=model; save_user_settings(current)
-        self.cfg.user_settings=current
+        try:
+            current = await asyncio.to_thread(save_user_settings, {"replicate_image_model": model})
+        except (ValueError, OSError) as exc:
+            await self._send({"type": "media_settings", "error": type(exc).__name__})
+            return
+        self.cfg.user_settings.clear()
+        self.cfg.user_settings.update(current)
         await self._send_media_settings()
 
     async def _send_providers(self):
@@ -966,6 +1097,11 @@ class RelayClient:
             pid=str(provider_id or self.cfg.provider)
             await self._send({"type":"models","provider":pid,"current_model":"","models":[],"error":friendly_provider_error(pid,exc,getattr(self.cfg,"custom_providers",None))})
 
+    def invalidate_browser_contexts(self,reason):
+        """5F-B: bu relay sürecindeki tüm oturumların tarayıcı bağlamını temizler (liveness vb.)."""
+        from .browser_invalidation import invalidate_sessions
+        return invalidate_sessions(getattr(self,"sessions",None) or {},reason)
+
     async def _run_message(self,msg):
         """Turun tamamını korur: beklenmedik bir hata web'i "Çalışıyor…" durumunda bırakmaz."""
         sid=str(msg.get("session_id") or "")
@@ -976,13 +1112,23 @@ class RelayClient:
             raise
         except Exception as exc:
             stale=_is_stale_bundle_error(exc)
-            logger.exception("Message turn failed unexpectedly%s"," (agent files were replaced while running)" if stale else "")
+            # 5E: bu sohbetin herhangi bir oturumu tarayıcı kaynaklıysa log mesajsızdır ve olay geçicidir.
+            from .browser_errors import browser_sensitive, log_exception
+            # Eşleşme oturumun gerçek sohbet kimliği üzerinden tam eşitliktir; birleşik anahtar öneki
+            # başka bir sohbetin (ör. "x" ve "x:y") oturumunu yakalayabilir.
+            sensitive=next((s for s in list((getattr(self,"sessions",None) or {}).values()) if sid and getattr(s,"activity_session_id",None)==sid and browser_sensitive(s)),None)
+            if sensitive is not None:
+                log_exception(logger,"Message turn failed unexpectedly",exc,sensitive)
+            else:
+                logger.exception("Message turn failed unexpectedly%s"," (agent files were replaced while running)" if stale else "")
             # Bu çağrının başlattığı tur aktif kalırsa sohbet kalıcı olarak "turn_in_progress" verir.
             _deactivate_new_turn_on_error(self._turn_state, sid, before)
             if sid and len(sid)<=128:
                 message=("MCPtoAI was updated while the device agent was running. The agent is restarting; send your message again in a few seconds."
                          if stale else "The device agent hit an unexpected error. Please try again.")
-                try: await self._send_event(sid,{"type":"error","code":"agent_updated" if stale else "agent_error","message":message})
+                event={"type":"error","code":"agent_updated" if stale else "agent_error","message":message}
+                if sensitive is not None: event.update(ephemeral=True,persist=False)
+                try: await self._send_event(sid,event)
                 except Exception as send_exc: logger.debug("error event not sent: %s",type(send_exc).__name__)
             if stale: self._restart_for_replaced_bundle()
 
@@ -1063,7 +1209,8 @@ class RelayClient:
         if session is None:
             provider=(make_provider(provider_cfg,siwc_origin="web-relay",siwc_user_initiated=True,siwc_web_authorized=True) if siwc_web_authorized else make_provider(provider_cfg))
             provider.model=requested_model
-            session=self.sessions[session_key]=AgentSession(provider_cfg,provider,build_server(provider_cfg, artifact_session_id=sid),policy=ToolPolicy(rules={**load_rules(),**{name:Decision((self._remote_tool_map[name][0].get("tools") or {}).get(self._remote_tool_map[name][1],"confirm")) for name in self._remote_tool_specs}}),remote_tools=list(self._remote_tool_specs.values()),remote_caller=self._call_remote_tool,server_aliases=self._server_aliases())
+            session=self.sessions[session_key]=AgentSession(provider_cfg,provider,build_server(provider_cfg, artifact_session_id=sid),policy=ToolPolicy(rule_provider=lambda tool: load_rules().get(tool),
+                                   generation_provider=load_permission_generation,rules={**load_rules(),**{name:Decision((self._remote_tool_map[name][0].get("tools") or {}).get(self._remote_tool_map[name][1],"confirm")) for name in self._remote_tool_specs}}),remote_tools=list(self._remote_tool_specs.values()),remote_caller=self._call_remote_tool,server_aliases=self._server_aliases())
             from .session_context import inherit_model_context
             inherit_model_context(session, self.sessions, self._session_last_used,
                                   session_key=session_key, sid=sid,
@@ -1169,19 +1316,28 @@ class RelayClient:
             task=asyncio.current_task()
             if task is not None and hasattr(task,"uncancel"): task.uncancel()
             logger.info("Turn %s stopped by the user",turn_id)
-            await emit({"type":"cancelled","status":"cancelled","message":"Stopped. Actions that already completed are not undone."})
+            from .browser_errors import ephemeral_if_sensitive
+            await emit(ephemeral_if_sensitive(session,{"type":"cancelled","status":"cancelled","message":"Stopped. Actions that already completed are not undone."}))
             if message_id: self._receipts.finish(message_id,"cancelled")
         except DocumentError as exc:
-            await emit({"type":"error","code":exc.code,"message":str(exc)})
+            from .browser_errors import safe_error_event
+            await emit(safe_error_event(session,{"type":"error","code":exc.code,"message":str(exc)}))
             if message_id: self._receipts.finish(message_id,"failed")
         except Exception as exc:
             from .context_errors import ContextBudgetError, friendly_context_error
             if isinstance(exc, ContextBudgetError):
-                await emit({'type':'error','code':'context_budget_exceeded',
-                            'message':friendly_context_error(msg.get('language'))})
+                from .browser_errors import ephemeral_if_sensitive
+                await emit(ephemeral_if_sensitive(session,{'type':'error','code':'context_budget_exceeded',
+                            'message':friendly_context_error(msg.get('language'))}))
                 if message_id: self._receipts.finish(message_id,'failed')
                 return
-            if attachments is None: logger.exception("Agent session failed")
+            # 5E: tarayıcı kaynaklı turda log istisna mesajı içermez; olay sabit ve geçicidir.
+            from .browser_errors import browser_sensitive, log_exception, safe_error_event
+            if attachments is None: log_exception(logger, "Agent session failed", exc, session)
+            if browser_sensitive(session):
+                await emit(safe_error_event(session, {}))
+                if message_id: self._receipts.finish(message_id,"failed")
+                return
             from .provider_errors import friendly_provider_error
             await emit({"type":"error","message":("The provider could not process the attached files. Receipt by the model is not confirmed." if attachments is not None else friendly_provider_error(str(msg.get("provider") or self.cfg.provider),exc,getattr(self.cfg,"custom_providers",None)))})
             if message_id: self._receipts.finish(message_id,"failed")

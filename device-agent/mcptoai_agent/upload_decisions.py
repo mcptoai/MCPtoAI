@@ -15,6 +15,8 @@ def database_path():
     return Path(os.environ.get('MCPTOAI_UPLOAD_APPROVAL_DB', str(Path.home()/'.config'/'mcptoai'/'upload-decisions.sqlite3')))
 
 def _db():
+    if os.name == 'nt':
+        raise PermissionError('Headless POSIX upload approval is unavailable on Windows')
     path = database_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.parent.stat().st_mode & 0o077:

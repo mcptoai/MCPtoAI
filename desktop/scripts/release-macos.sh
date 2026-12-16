@@ -18,7 +18,7 @@ fi
 security find-identity -v -p codesigning | grep -Fq "\"$IDENTITY\"" || { print -u2 'Developer ID identity unavailable.'; exit 2; }
 DESKTOP_VERSION=$(node -p "require('./package.json').version")
 AGENT_VERSION=$(../device-agent/.venv/bin/python -c "import tomllib; print(tomllib.load(open('../device-agent/pyproject.toml','rb'))['project']['version'])")
-[[ "$DESKTOP_VERSION" == "$AGENT_VERSION" ]] || { print -u2 "Version mismatch: Desktop $DESKTOP_VERSION != Agent $AGENT_VERSION"; exit 2; }
+../device-agent/.venv/bin/python ../scripts/release_version.py --equivalent "$DESKTOP_VERSION" "$AGENT_VERSION" || { print -u2 "Version mismatch: Desktop $DESKTOP_VERSION != Agent $AGENT_VERSION"; exit 2; }
 # Build native permission helper and Python agent.
 npm run build:permission-helper:mac
 npm run build:agent:mac
@@ -96,7 +96,7 @@ npx electron-builder --mac zip --prepackaged "$APP" --config.mac.identity="$BUIL
 UPDATE_ZIP="dist/MCPtoAI-${DESKTOP_VERSION}-arm64.zip"
 UPDATE_BLOCKMAP="${UPDATE_ZIP}.blockmap"
 [[ -s "$UPDATE_ZIP" && -s "$UPDATE_BLOCKMAP" ]] || { print -u2 'Missing updater ZIP/blockmap'; exit 3; }
-node scripts/verify-updater-artifacts.js dist latest-mac.yml "$DESKTOP_VERSION" .zip
+node scripts/verify-updater-release.js mac
 # Verify the actual application inside the ZIP, not only the source app.
 ZIP_CHECK_DIR=$(mktemp -d "${TMPDIR:-/tmp/}mcptoai-zip-verify.XXXXXXXX")
 trap 'rm -rf "$ZIP_CHECK_DIR"' EXIT

@@ -54,7 +54,7 @@ const launchctlGone = ({run,service,timeoutMs=6000,pollMs=150,clock=Date.now,wai
     wait(pollMs);
   }
 };
-function repairLegacyPlist({plist=paths(process.resourcesPath).legacyPlist,run=execFileSync,waitForGone=launchctlGone,wait=ms=>{const view=new Int32Array(new SharedArrayBuffer(4));Atomics.wait(view,0,0,ms)}}={}){
+function repairLegacyPlist({log=()=>{},plist=paths(process.resourcesPath).legacyPlist,run=execFileSync,waitForGone=launchctlGone,wait=ms=>{const view=new Int32Array(new SharedArrayBuffer(4));Atomics.wait(view,0,0,ms)}}={}){
   if(process.platform!=='darwin'||!fs.existsSync(plist))return {ok:true,changed:false};
   const key='AssociatedBundleIdentifiers',identifier='com.bkty.mcptoai.desktop';
   try{
@@ -79,13 +79,17 @@ function repairLegacyPlist({plist=paths(process.resourcesPath).legacyPlist,run=e
     let registered=false;
     try{run('/bin/launchctl',['print',target],{encoding:'utf8',timeout:2000});registered=true}catch{}
     if(!unchanged&&registered){
+      const bootoutAt=Date.now();log('legacy bootout request label='+LABEL);
       run('/bin/launchctl',['bootout',target],{timeout:8000});
+      log('legacy bootout returned elapsed_ms='+(Date.now()-bootoutAt));
       if(!waitForGone({run,service:target}))return {ok:false,changed:!unchanged,error:'LaunchAgent still registered after bootout timeout'};
     }
     let error;
     for(let attempt=1;attempt<=2;attempt++){
       try {
+        const bootstrapAt=Date.now();log('legacy bootstrap request attempt='+attempt);
         run('/bin/launchctl',['bootstrap',service,plist],{timeout:8000});
+        log('legacy bootstrap returned elapsed_ms='+(Date.now()-bootstrapAt));
         return {ok:true,changed:!unchanged,reloaded:!unchanged,started:true,attempts:attempt};
       } catch(e) {
         error=e;

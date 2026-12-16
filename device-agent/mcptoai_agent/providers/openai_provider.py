@@ -21,7 +21,11 @@ class OpenAIProvider(Provider):
     def __init__(self, api_key: str, model: str, base_url: str | None = None) -> None:
         super().__init__(api_key, model)
         self.base_url = (base_url or "").rstrip("/")
-        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url, http_client=resilient_http_client(DefaultAsyncHttpxClient))
+        http_client = resilient_http_client(DefaultAsyncHttpxClient)
+        # Kapı kancalı istemci kurulamadıysa SDK'nın kendi (kancasız) yeniden denemeleri kapatılır:
+        # tek gönderim, complete() içindeki açık kontrolden geçer.
+        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url, http_client=http_client,
+                                  **({} if http_client is not None else {"max_retries": 0}))
 
     @property
     def _is_nvidia(self) -> bool:
@@ -101,6 +105,8 @@ class OpenAIProvider(Provider):
                     {"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.input_schema}}
                     for t in tools
                 ]
+            from ..provider_guard import ensure_provider_request_allowed
+            ensure_provider_request_allowed()
             resp = await self.client.chat.completions.create(**kwargs)
         except NotFoundError as exc:
             detail=str(exc)

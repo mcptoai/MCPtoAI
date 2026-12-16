@@ -130,14 +130,25 @@ def is_context_exceeded(exc: Exception) -> bool:
     ))
 
 
+from .provider_guard import ProviderRequestBlocked  # noqa: E402  (tek sınıf; geriye uyumlu dışa aktarım)
+
+
 async def complete_with_context_retry(provider: Any, system: str, history: list[dict],
-                                      tools: list[Any], *, timeout: int = 600, layers=None):
-    """Rebudget on every call and retry context overflow once with half budget."""
+                                      tools: list[Any], *, timeout: int = 600, layers=None,
+                                      before_request=None):
+    """Rebudget on every call and retry context overflow once with half budget.
+
+    `before_request`, otomatik retry dahil HER `provider.complete` çağrısından hemen önce çalışır;
+    True dönerse istek yapılmaz ve ProviderRequestBlocked fırlatılır. Mesajlar kontrolden sonra,
+    geçmişin o anki hâlinden kurulur.
+    """
     import asyncio
     from dataclasses import replace
 
     from .context_errors import ContextBudgetError
     budget = resolve_budget(provider, tool_count=len(tools))
+    if before_request is not None and before_request():
+        raise ProviderRequestBlocked()
     try:
         if layers is None:
             prompt, messages, truncated = assemble(system, history, budget)
@@ -152,6 +163,9 @@ async def complete_with_context_retry(provider: Any, system: str, history: list[
         if not is_context_exceeded(exc):
             raise
     smaller = replace(budget, input_tokens=max(512, budget.input_tokens // 2))
+    # Retry sınırı: ilk istek sırasında kapı kapanmış veya bağlam iptal edilmiş olabilir.
+    if before_request is not None and before_request():
+        raise ProviderRequestBlocked()
     try:
         if layers is None:
             prompt, messages, _ = assemble(system, history, smaller)

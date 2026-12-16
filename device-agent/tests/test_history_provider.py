@@ -55,8 +55,35 @@ def test_selected_provider_reads_live_settings_without_process_restart(tmp_path,
     monkeypatch.setattr(h, "config_dir", lambda: tmp_path)
     cfg = Settings(user_settings={"history_provider": "mcptoai"})
 
-    assert h.selected_history_provider_name(cfg) == "mcptoai"
+    assert h.selected_history_provider_name(cfg) == "local"
     (tmp_path / "settings.json").write_text(json.dumps({"history_provider": "local"}))
     assert h.selected_history_provider_name(cfg) == "local"
     (tmp_path / "settings.json").write_text(json.dumps({"history_provider": "mcptoai"}))
     assert h.selected_history_provider_name(cfg) == "mcptoai"
+
+def test_missing_corrupt_or_unreadable_history_settings_never_select_cloud(tmp_path, monkeypatch):
+    import json
+    from mcptoai_agent import history as h
+    from mcptoai_agent.config import Settings
+
+    monkeypatch.delenv("MCPTOAI_HISTORY_PROVIDER", raising=False)
+    monkeypatch.setattr(h, "config_dir", lambda: tmp_path)
+    cfg = Settings(user_settings={"history_provider": "mcptoai"})
+    settings_file = tmp_path / "settings.json"
+    for content in (None, b"{", b"[]", b"{}", b'{"history_provider":"unknown"}', b"\xff"):
+        if content is None:
+            settings_file.unlink(missing_ok=True)
+        else:
+            settings_file.write_bytes(content)
+        assert h.selected_history_provider_name(cfg) == "local"
+        assert isinstance(h.history_provider(cfg), h.LocalHistoryProvider)
+    settings_file.write_text(json.dumps({"history_provider": "mcptoai"}))
+    assert h.selected_history_provider_name(cfg) == "mcptoai"
+    original = type(settings_file).read_text
+    def denied(self, *args, **kwargs):
+        if self == settings_file:
+            raise PermissionError("synthetic unreadable settings")
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(type(settings_file), "read_text", denied)
+    assert h.selected_history_provider_name(cfg) == "local"
+    assert isinstance(h.history_provider(cfg), h.LocalHistoryProvider)

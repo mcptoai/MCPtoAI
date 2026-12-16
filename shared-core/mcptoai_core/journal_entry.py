@@ -6,6 +6,10 @@ from __future__ import annotations
 
 
 def safe_journal_event(event):
+    # S1-B 5C: tarayıcı kaynaklı geçici olay (ephemeral / persist:false) hiçbir kalıcı
+    # replay kaydına girmez; answer sync de bu yüzden onu buluta taşıyamaz.
+    if event.get('persist') is False or event.get('ephemeral') is True:
+        return None
     typ = event.get('type')
     if typ not in ('text', 'done', 'error', 'approval_required', 'approval_resolved'):
         return None

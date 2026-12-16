@@ -81,8 +81,10 @@ def create_app(cfg: Settings) -> Starlette:
             try:
                 await session.run(message, approver, emit)
             except Exception as exc:
-                logger.exception("Agent hatası")
-                await emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+                # 5E: tarayıcı kaynaklı turda log mesajsız, olay sabit ve geçicidir.
+                from .browser_errors import log_exception, safe_error_event
+                log_exception(logger, "Agent hatası", exc, session)
+                await emit(safe_error_event(session, {"type": "error", "message": f"{type(exc).__name__}: {exc}"}))
             finally:
                 await queue.put(None)
 
