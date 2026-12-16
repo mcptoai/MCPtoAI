@@ -25,6 +25,7 @@ DEFAULT_RULES: dict[str, Decision] = {
     "docker_status": Decision.AUTO,
     "port_status": Decision.AUTO,
     "write_file": Decision.CONFIRM,
+    "create_folder": Decision.CONFIRM,
     "send_artifact": Decision.CONFIRM,
     "open_app": Decision.CONFIRM,
     "capture_screen": Decision.CONFIRM,
@@ -63,11 +64,28 @@ class ToolPolicy:
     rules: dict[str, Decision] = field(default_factory=lambda: dict(DEFAULT_RULES))
     # Oturum boyunca "bir daha sorma" denen araçlar
     session_grants: set[str] = field(default_factory=set)
+    rule_provider: Callable[[str], Decision | None] | None = field(default=None, repr=False)
+
+    def current_rule(self, tool: str) -> Decision:
+        if self.rule_provider is not None:
+            live = self.rule_provider(tool)
+            if live is not None:
+                return Decision(live)
+        return self.rules.get(tool, Decision.CONFIRM)
+
+
+    def revoke(self, tool: str) -> None:
+        """Clear remembered session consent when local/remote permissions tighten."""
+        self.session_grants.discard(tool)
 
     def decide(self, tool: str) -> Decision:
+        explicit = self.current_rule(tool)
+        if explicit is Decision.DENY:
+            self.session_grants.discard(tool)
+            return Decision.DENY
         if tool in self.session_grants:
             return Decision.AUTO
-        return self.rules.get(tool, Decision.CONFIRM)
+        return explicit
 
     async def authorize(self, tool: str, args: dict, approver: Approver) -> tuple[bool, str]:
         """(izin verildi mi, gerekçe) döndürür."""
@@ -79,10 +97,14 @@ class ToolPolicy:
         if decision is Decision.DENY:
             return False, "policy_denied"
         approved = await approver(tool, args)
+        # Recheck after the await: a live Off/revocation must veto an old approval.
+        if self.current_rule(tool) is Decision.DENY:
+            self.session_grants.discard(tool)
+            return False, "policy_denied"
         return approved, "user_approved" if approved else "user_denied"
 
 CAPABILITIES = {
- "files":{"label":"Files & Folders","tools":{"list_dir","read_file","find_files","write_file","send_artifact"},"default":Decision.CONFIRM},
+ "files":{"label":"Files & Folders","tools":{"list_dir","read_file","find_files","write_file","create_folder","send_artifact"},"default":Decision.CONFIRM},
  "app_control":{"label":"App Control","tools":{"open_app"},"default":Decision.CONFIRM},
  "screen":{"label":"Screen Recording","tools":{"capture_screen"},"default":Decision.CONFIRM},
  "microphone":{"label":"Microphone","tools":{"capture_microphone"},"default":Decision.DENY},

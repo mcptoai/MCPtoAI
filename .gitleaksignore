@@ -1,0 +1,14 @@
+desktop/tests/browser-dom/egress.test.cjs:generic-api-key:51
+device-agent/tests/test_activity_producer_029.py:generic-api-key:13
+device-agent/tests/test_activity_redaction.py:aws-access-token:13
+device-agent/tests/test_activity_redaction.py:curl-auth-header:13
+device-agent/tests/test_activity_redaction.py:curl-auth-header:7
+device-agent/tests/test_activity_redaction.py:curl-auth-header:8
+device-agent/tests/test_activity_store.py:generic-api-key:215
+device-agent/tests/test_agent_audit_log_redaction_029.py:curl-auth-header:12
+linux-agent/tests/test_activity_producer_029.py:generic-api-key:13
+linux-agent/tests/test_activity_redaction.py:aws-access-token:13
+linux-agent/tests/test_activity_redaction.py:curl-auth-header:13
+linux-agent/tests/test_activity_redaction.py:curl-auth-header:7
+linux-agent/tests/test_activity_redaction.py:curl-auth-header:8
+linux-agent/tests/test_activity_store.py:generic-api-key:215

@@ -9,8 +9,3 @@ description = "Auth0 device-application client ID is a public identifier already
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^sAqB06RgSeNJrsuYs8G8QBSB2QNEljlF$''']
-
-[[allowlists]]
-description = "Synthetic proxy-auth fixture in browser egress regression test"
-targetRules = ["generic-api-key"]
-paths = ['''^desktop/tests/browser-dom/egress\.test\.cjs$''']

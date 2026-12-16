@@ -315,6 +315,13 @@ def build_server(cfg: Settings, *, artifact_session_id: str | None = None) -> Fa
             return f"[ERROR] Dosya çok büyük (> {cfg.max_read_bytes} bayt)"
         return _truncate(target.read_text(errors="replace"))
 
+    @mcp.tool(description="Create an approved workspace subfolder from a relative path. Requires explicit local write approval; rejects path escapes and existing names. Windows uses handle-relative native directory creation with no reparse traversal.")
+    @safe_tool
+    def create_folder(workspace: str, relative_path: str) -> str:
+        from mcptoai_core.safe_subfolders import create_subfolder
+        created = create_subfolder(workspace, relative_path, cfg.allowed_roots, check_path=check_path)
+        return f"Created folder: {created}"
+
     @mcp.tool()
     @safe_tool
     def write_file(path: str, content: str, overwrite: bool = False) -> str:
@@ -322,7 +329,8 @@ def build_server(cfg: Settings, *, artifact_session_id: str | None = None) -> Fa
         target = _safe_path(path)
         if target.exists() and not overwrite:
             return f"[ERROR] Dosya zaten var: {target} (overwrite=true gerekli)"
-        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.parent.is_dir():
+            raise FileNotFoundError("Parent folder does not exist; create it explicitly first")
         target.write_text(content)
         return f"Yazıldı: {target} ({len(content)} karakter)"
 
