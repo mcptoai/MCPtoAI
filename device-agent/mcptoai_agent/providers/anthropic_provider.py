@@ -8,6 +8,7 @@ from ..net import resilient_http_client
 
 from .base import AssistantTurn, Provider, ToolCall, ToolSpec
 from .model_modalities import modalities_for_model
+from .tool_schemas import provider_specs
 
 
 class AnthropicProvider(Provider):
@@ -91,7 +92,7 @@ class AnthropicProvider(Provider):
             max_tokens=16000,  # düşünen modeller bütçeyi düşünmeye harcayıp metinsiz bitebiliyordu
             system=system,
             messages=self._convert(messages),
-            tools=[{"name": t.name, "description": t.description, "input_schema": t.input_schema} for t in tools],
+            tools=[{"name": t.name, "description": t.description, "input_schema": t.input_schema} for t in provider_specs(tools, "anthropic")],
         )
         turn = AssistantTurn(stop_reason=str(getattr(resp, "stop_reason", "") or ""))
         for block in resp.content:

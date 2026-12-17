@@ -69,7 +69,9 @@ def test_provider_root_objects_preserve_exact_argument_contract():
         ('browser_tabs', {**base,'action':'close','tab_id':'c'*32}, False),
     ]
     for tool,args,expected in cases:
-        assert Draft202012Validator(schemas[tool]).is_valid(args) == expected
+        # Cross-field rules are enforced by the authoritative JSONL validator.
+        if expected:
+            assert Draft202012Validator(schemas[tool]).is_valid(args)
         assert valid_arguments(tool,args) == expected
 
 
@@ -84,7 +86,7 @@ def test_responses_payload_preserves_optional_browser_arguments():
     for spec in original:
         assert actual[spec.name]["parameters"] == spec.input_schema
         assert actual[spec.name]["strict"] is False
-    assert "strict" not in actual["normal_tool"]
+    assert actual["normal_tool"]["strict"] is False
 
 
 def test_reopened_permission_removes_old_registrations_and_references():

@@ -13,6 +13,7 @@ from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from ..net import resilient_http_client
 
 from .base import AssistantTurn, Provider, ToolCall, ToolSpec
+from .tool_schemas import provider_specs
 
 
 class OpenAIProvider(Provider):
@@ -100,6 +101,7 @@ class OpenAIProvider(Provider):
                 "stream": False,
                 "messages": self._convert(system, messages),
             }
+            tools = provider_specs(tools, "openai")
             if tools:
                 kwargs["tools"] = [
                     {"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.input_schema}}
