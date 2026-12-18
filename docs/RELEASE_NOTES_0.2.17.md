@@ -2,7 +2,7 @@
 
 MCPtoAI 0.2.17 adds the local AI browser Developer Preview and improves Desktop–Device Agent upgrade handling on macOS and Windows.
 
-Release source: 30daa14ac7cea2b31282f8376a39f534a2511523.
+Release source: dc51ee5f85038798908a1958914c5bb506692a35.
 
 ## Local AI Browser — Developer Preview
 
@@ -33,6 +33,13 @@ Release source: 30daa14ac7cea2b31282f8376a39f534a2511523.
 
 - Provider adapters validate tool schema roots and skip unsupported schemas with a warning. SIWC explicitly uses non-strict schemas for optional arguments.
   **Evidence:** device-agent/mcptoai_agent/providers/tool_schemas.py:6-24,45-55; device-agent/mcptoai_agent/providers/openai_provider.py:104-112; device-agent/mcptoai_agent/providers/anthropic_provider.py:88-95; device-agent/mcptoai_agent/providers/siwc_responses.py:56-63.
+
+## Desktop navigation reliability
+
+- Bare public domains in user messages receive current-turn HTTPS references. Query and fragment URLs are excluded.
+  **Evidence:** desktop/src/browser-turn-refs.js:11-32; device-agent/mcptoai_agent/agent.py:434-444.
+- Proxy egress blocks are recorded separately from navigation warnings, so background requests do not falsely report a navigation failure.
+  **Evidence:** desktop/src/browser-local-bridge.js:477; desktop/src/main.js:274-277; desktop/src/browser-security-activity.js:15-24.
 
 ## Web access is not included in 0.2.17
 
