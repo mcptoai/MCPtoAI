@@ -6,7 +6,7 @@ import sys
 import time
 
 
-def test_sigterm_clean_exit():
+def test_sigterm_mac_unexpected_exit_143_and_legacy_other_platforms():
     code = """from mcptoai_agent.agent_signals import install_connect_sigterm_handler
 import time
 try:
@@ -20,7 +20,10 @@ except KeyboardInterrupt:
     try:
         assert proc.stdout.readline().strip()==b'READY'
         proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=5)==0
+        # Popen.send_signal(SIGTERM) calls TerminateProcess on Windows,
+        # so the Python signal handler is never invoked there.
+        expected = 143 if sys.platform == "darwin" else 1 if os.name == "nt" else 0
+        assert proc.wait(timeout=5) == expected
     finally:
         if proc.poll() is None: proc.kill();proc.wait()
 

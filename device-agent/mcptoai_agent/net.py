@@ -14,6 +14,7 @@ from __future__ import annotations
 import errno
 import logging
 import ssl
+import _ssl
 import sys
 
 logger = logging.getLogger("mcptoai.net")
@@ -39,7 +40,7 @@ def classical_context(context: ssl.SSLContext) -> ssl.SSLContext:
     YUTAR: ClientHello 1522 bayt kalır. ClientHello'yu gerçekten üreten iç bağlam '_ctx' özniteliğindedir; kısıtlama oraya
     uygulanır (sistem sertifika deposu ve kurumsal kök sertifikalar korunur). Mac'te gerçek Anthropic bağlantısıyla doğrulandı."""
     inner = getattr(context, "_ctx", None)
-    target = inner if isinstance(inner, ssl.SSLContext) else context
+    target = inner if isinstance(inner, _ssl._SSLContext) else context
     try:
         target.set_ecdh_curve("X25519")
     except (AttributeError, ValueError, ssl.SSLError):  # çok eski/farklı OpenSSL: bağlam olduğu gibi kalır
@@ -77,6 +78,9 @@ def _transport_class(h):
                     raise
                 _FALLBACK_HOSTS.add(host)
                 logger.warning("%s bağlantıyı sıfırladı; klasik TLS anahtar grubuyla (X25519) yeniden deneniyor", host)
+                # Yeniden gönderim de bir sağlayıcı isteğidir: tur kapısı tekrar kontrol edilir.
+                from .provider_guard import ensure_provider_request_allowed
+                ensure_provider_request_allowed()
                 return await self._fallback().handle_async_request(request)
 
         async def aclose(self) -> None:
@@ -89,11 +93,20 @@ def _transport_class(h):
 
 
 def resilient_http_client(default_client_cls, context_factory=None):
-    """SDK'nın DefaultAsyncHttpxClient'ından dayanıklı bir istemci üretir; bir sorun olursa None (SDK varsayılanı) döner."""
+    """SDK'nın DefaultAsyncHttpxClient'ından dayanıklı bir istemci üretir.
+
+    Her istemci sağlayıcı istek kapısı kancasını taşır (her `send` öncesi, SDK yeniden denemeleri
+    dahil). Dayanıklı taşıma kurulamazsa kapı kancalı SDK varsayılan istemcisi; o da olmazsa None.
+    """
+    from .provider_guard import guarded_event_hooks
     try:
         base = next(c for c in default_client_cls.__mro__ if c.__name__ == "AsyncClient")
         h = sys.modules[base.__module__.split(".")[0]]
-        return default_client_cls(mounts={"all://": _transport_class(h)(context_factory)})
+        return default_client_cls(mounts={"all://": _transport_class(h)(context_factory)},
+                                  event_hooks=guarded_event_hooks())
     except Exception:  # dayanıklılık eklentisi asla sağlayıcıyı bozmamalı
         logger.warning("Dayanıklı HTTP istemcisi kurulamadı; SDK varsayılanı kullanılıyor", exc_info=True)
+    try:
+        return default_client_cls(event_hooks=guarded_event_hooks())
+    except Exception:
         return None

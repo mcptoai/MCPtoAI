@@ -6,6 +6,8 @@ import os
 import socket
 import ssl
 import struct
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -172,6 +174,39 @@ class WrapperContextTests(NetCase):
         self.assertIs(net.classical_context(wrapper), wrapper)
         self.assertEqual(wrapper._ctx.curve, 'X25519')
 
+    def test_injected_truststore_restricts_real_inner_context(self):
+        # Isolated process: reproduce the production TLS policy without
+        # changing the global SSL class for other tests.
+        script = """
+import ssl, _ssl, truststore, httpx2
+from mcptoai_agent.tls_policy import install_tls_policy
+from mcptoai_agent import net
+from test_net_resilience import hello_size
+assert install_tls_policy() == 'os_truststore'
+assert ssl.SSLContext is truststore.SSLContext
+ctx = httpx2.create_ssl_context()
+assert isinstance(ctx._ctx, _ssl._SSLContext)
+assert not isinstance(ctx._ctx, ssl.SSLContext)
+default = hello_size(ctx)
+direct = httpx2.create_ssl_context()
+direct._ctx.set_ecdh_curve('X25519')
+expected = hello_size(direct)
+restricted = httpx2.create_ssl_context()
+assert net.classical_context(restricted) is restricted
+assert restricted.verify_mode == ssl.CERT_REQUIRED
+assert restricted.check_hostname
+actual = hello_size(restricted)
+assert actual == expected, (default, expected, actual)
+if default > 800:
+    assert actual < default - 100, (default, actual)
+"""
+        result = subprocess.run(
+            [sys.executable, '-c', script],
+            cwd=Path(__file__).resolve().parent,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_the_real_default_httpx2_context_sends_a_smaller_client_hello_when_restricted(self):
         # Bu test bir hatayı yakalamak için eklendi: sarmalayıcı bağlama uygulanan kısıtlama ClientHello'yu değiştirmiyordu ve
         # yedek, gerçek Anthropic bağlantısında işe yaramadı. Gerçek varsayılan bağlamın boyutu ölçülür (post-kuantum
@@ -212,17 +247,41 @@ def make_certificate(directory):
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+    ca_key = ec.generate_private_key(ec.SECP256R1())
     key = ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'MCPtoAI isolated test CA')])
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')])
     now = datetime.datetime.now(datetime.timezone.utc)
-    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
-            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
-            .not_valid_after(now + datetime.timedelta(days=1))
-            .add_extension(x509.SubjectAlternativeName([x509.DNSName('localhost')]), critical=False).sign(key, hashes.SHA256()))
-    cert_path, key_path = Path(directory) / 'cert.pem', Path(directory) / 'key.pem'
-    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+
+    def builder(subject, issuer, public_key):
+        return (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer).public_key(public_key)
+                .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
+                .not_valid_after(now + datetime.timedelta(days=1)))
+
+    ca = (builder(ca_name, ca_name, ca_key.public_key())
+          .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+          .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False,
+                                      key_encipherment=False, data_encipherment=False,
+                                      key_agreement=False, key_cert_sign=True, crl_sign=True,
+                                      encipher_only=None, decipher_only=None), critical=True)
+          .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+          .sign(ca_key, hashes.SHA256()))
+    cert = (builder(name, ca_name, key.public_key())
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName('localhost')]), critical=False)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False,
+                                        key_encipherment=False, data_encipherment=False,
+                                        key_agreement=False, key_cert_sign=False, crl_sign=False,
+                                        encipher_only=None, decipher_only=None), critical=True)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+            .sign(ca_key, hashes.SHA256()))
+    cert_path, key_path, ca_path = (Path(directory) / n for n in ('cert.pem', 'key.pem', 'ca.pem'))
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM) + ca.public_bytes(serialization.Encoding.PEM))
+    ca_path.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
     key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-    return cert_path, key_path
+    return cert_path, key_path, ca_path
 
 
 def hello_size(context):
@@ -289,8 +348,8 @@ class MiddleboxIntegrationTests(NetCase):
         super().setUp()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.cert, self.key = make_certificate(self.tmp.name)
-        self.factory = lambda: ssl.create_default_context(cafile=str(self.cert))
+        self.cert, self.key, self.ca = make_certificate(self.tmp.name)
+        self.factory = lambda: ssl.create_default_context(cafile=str(self.ca))
         self.default_size = hello_size(self.factory())
         self.classical_size = hello_size(net.classical_context(self.factory()))
         if self.default_size <= self.classical_size + 100:
@@ -299,7 +358,10 @@ class MiddleboxIntegrationTests(NetCase):
         self.limit = (self.default_size + self.classical_size) // 2
 
     async def serve(self):
-        server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        # Native truststore is a client policy. The fixture is a TLS server;
+        # use the original stdlib class even if the Agent injected truststore.
+        from truststore._api import _original_SSLContext
+        server_ctx = _original_SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server_ctx.load_cert_chain(self.cert, self.key)
 
         async def backend(reader, writer):

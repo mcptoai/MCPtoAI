@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from .base import AssistantTurn, ToolCall, ToolSpec
+from .tool_schemas import provider_specs
 
 _SAFE_CODE=re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
 _LIMIT_HINTS=('rate_limit','usage_limit','usage','quota','insufficient')
@@ -54,9 +55,11 @@ def to_input(messages: list[dict]) -> list[dict]:
 
 def request_payload(model: str, system: str, messages: list[dict], tools: list[ToolSpec]) -> dict:
     payload={'model':model,'instructions':system,'input':to_input(messages),'store':False,'stream':True}
+    tools=provider_specs(tools, "siwc")
     if tools:
         payload['tools']=[{'type':'function','name':t.name,'description':t.description,
-                           'parameters':t.input_schema} for t in tools]
+                           'parameters':t.input_schema,
+                           'strict':False} for t in tools]
     return payload
 
 

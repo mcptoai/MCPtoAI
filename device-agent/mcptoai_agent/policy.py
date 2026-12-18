@@ -69,14 +69,47 @@ class ToolPolicy:
     rules: dict[str, Decision] = field(default_factory=lambda: dict(DEFAULT_RULES))
     # Oturum boyunca "bir daha sorma" denen araçlar
     session_grants: set[str] = field(default_factory=set)
+    rule_provider: Callable[[str], Decision | None] | None = field(default=None, repr=False)
+    generation_provider: Callable[[], int] | None = field(default=None, repr=False)
+    permission_generation: int = 0
+
+    def current_generation(self) -> int:
+        """Shared persisted generation + local revocations; fail closed on bad data."""
+        live = self.generation_provider() if self.generation_provider else 0
+        if not isinstance(live, int) or isinstance(live, bool) or live < 0:
+            raise ValueError("Invalid permission generation")
+        return (live, self.permission_generation)
+
+    def invalidate_permissions(self) -> None:
+        """Reject pending approvals even when the effective rule remains Allow."""
+        self.permission_generation += 1
+        self.session_grants.clear()
+
+    def current_rule(self, tool: str) -> Decision:
+        if self.rule_provider is not None:
+            live = self.rule_provider(tool)
+            if live is not None:
+                return Decision(live)
+        return self.rules.get(tool, Decision.CONFIRM)
+
+
+    def revoke(self, tool: str) -> None:
+        """Clear remembered session consent when local/remote permissions tighten."""
+        self.session_grants.discard(tool)
+        self.permission_generation += 1
 
     def decide(self, tool: str) -> Decision:
+        explicit = self.current_rule(tool)
+        if explicit is Decision.DENY:
+            self.session_grants.discard(tool)
+            return Decision.DENY
         if tool in self.session_grants:
             return Decision.AUTO
-        return self.rules.get(tool, Decision.CONFIRM)
+        return explicit
 
     async def authorize(self, tool: str, args: dict, approver: Approver, *, untrusted_context: bool = False) -> tuple[bool, str]:
         """(izin verildi mi, gerekçe) döndürür. untrusted_context: oturumda bir skill'in talimatı modelin bağlamında."""
+        started_generation = self.current_generation()
         decision = self.decide(tool)
         if tool in FORCE_CONFIRM_TOOLS and decision is Decision.AUTO:
             decision = Decision.CONFIRM
@@ -87,6 +120,15 @@ class ToolPolicy:
         if decision is Decision.DENY:
             return False, "policy_denied"
         approved = await approver(tool, args)
+        # Recheck after the await: a live Off/revocation must veto an old approval.
+        # A changed permission generation invalidates approval even if new rule
+        # is AUTO/CONFIRM (avoid old approval -> newly relaxed permission TOCTOU).
+        if self.current_rule(tool) is Decision.DENY:
+            self.session_grants.discard(tool)
+            return False, "policy_denied"
+        if self.current_generation() != started_generation:
+            self.session_grants.discard(tool)
+            return False, "permission_generation_changed"
         return approved, "user_approved" if approved else "user_denied"
 
 CAPABILITIES = {

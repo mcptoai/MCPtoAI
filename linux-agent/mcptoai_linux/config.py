@@ -14,12 +14,13 @@ def _user_settings()->dict:
     try:
         data=json.loads((config_dir()/'settings.json').read_text())
         return data if isinstance(data,dict) else {}
-    except (FileNotFoundError,json.JSONDecodeError):
+    except (OSError, ValueError):
         return {}
 USER_SETTINGS=_user_settings()
-def save_user_settings(data: dict) -> None:
-    path=config_dir()/"settings.json"; path.parent.mkdir(parents=True,exist_ok=True)
-    tmp=path.with_suffix(".json.tmp"); tmp.write_text(json.dumps(data,indent=2)); os.chmod(tmp,0o600); tmp.replace(path)
+def save_user_settings(data: dict) -> dict:
+    from mcptoai_core.user_settings import update_user_settings
+    return update_user_settings(config_dir() / "settings.json", data)
+
 
 # Yalnızca cihazın kendisinden değiştirilebilen izinler. settings.json'dan ayrı tutulur:
 # o dosyaya relay üzerinden gelen istekler de yazabildiği için, bu izinlerin güvenliği

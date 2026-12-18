@@ -1,4 +1,5 @@
 from __future__ import annotations
+from .user_agent import AGENT_USER_AGENT
 
 import asyncio
 import base64
@@ -115,7 +116,7 @@ async def _managed_client() -> tuple[str, str]:
     if env_id:
         return env_id, os.environ.get("MCPTOAI_GOOGLE_DESKTOP_CLIENT_SECRET", "").strip()
     try:
-        async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+        async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=15, follow_redirects=False) as client:
             response = await client.get(_desktop_client_config_url(), headers={"Accept": "application/json"})
         data = response.json() if response.status_code == 200 else {}
     except (httpx.HTTPError, ValueError):
@@ -143,7 +144,7 @@ async def _exchange_direct(fields: dict, client_secret: str = "") -> dict:
     payload = dict(fields)
     if client_secret:
         payload["client_secret"] = client_secret
-    async with httpx.AsyncClient(timeout=25) as client:
+    async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=25) as client:
         response = await client.post(GOOGLE_TOKEN_URL, data=payload, headers={"Accept": "application/json"})
     data = response.json() if response.content else {}
     if response.status_code >= 400:
@@ -300,7 +301,7 @@ async def _access_token() -> str:
 
 async def _drive_get(path: str, *, params: dict | None = None) -> httpx.Response:
     token = await _access_token()
-    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
+    async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=30, follow_redirects=False) as client:
         response = await client.get(
             DRIVE_API + path,
             params=params or {},
@@ -411,7 +412,7 @@ async def disconnect() -> None:
     revoke_token = str(tokens.get("refresh_token") or tokens.get("access_token") or "")
     if revoke_token:
         try:
-            async with httpx.AsyncClient(timeout=10) as client:
+            async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=10) as client:
                 await client.post(
                     GOOGLE_REVOKE_URL,
                     params={"token": revoke_token},

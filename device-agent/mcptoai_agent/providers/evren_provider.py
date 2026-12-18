@@ -4,6 +4,7 @@ from .openai_provider import OpenAIProvider
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient, InternalServerError, APITimeoutError
 from ..net import resilient_http_client
 from httpx2 import ReadTimeout
+from ..provider_guard import ensure_provider_request_allowed
 import logging
 import time
 import asyncio
@@ -49,6 +50,8 @@ class EvrenProvider(OpenAIProvider):
                     if delay:
                         logger.warning("EVREN timeout retry %s/1 for %s after %ss", attempt, candidate, delay)
                         await asyncio.sleep(delay)
+                    # Her deneme (fallback modeli, timeout retry) ayrı bir sağlayıcı isteğidir.
+                    ensure_provider_request_allowed()
                     try:
                         turn = await super().complete(system, messages, tools)
                         break

@@ -51,7 +51,20 @@ def _raw()->dict:
     except (FileNotFoundError,json.JSONDecodeError):
         return {}
 
+def load_permission_generation()->int:
+    generation = _raw().get('permission_generation', 0)
+    if not isinstance(generation, int) or isinstance(generation, bool) or generation < 0:
+        raise ValueError("Invalid permission generation")
+    return generation
+
 def _write(data:dict):
+    # Any config write can update effective policy (tools, servers,
+    # capabilities); do not allow existing async approvals to survive it.
+    previous = load_permission_generation()
+    current = data.get('permission_generation', 0)
+    if not isinstance(current, int) or isinstance(current, bool) or current < 0:
+        raise ValueError("Invalid permission generation")
+    data['permission_generation'] = max(previous, current) + 1
     PATH.parent.mkdir(parents=True,exist_ok=True)
     tmp=PATH.with_suffix('.tmp'); tmp.write_text(json.dumps(data,indent=2)); tmp.chmod(0o600); tmp.replace(PATH)
 
@@ -146,17 +159,38 @@ def update_server(server_id:str,patch:dict)->dict|None:
 
 def remove_server(server_id:str)->bool:
     raw=_raw(); before=list(raw.get('servers') or []); target=next((s for s in before if s.get('id')==server_id),None); after=[s for s in before if s.get('id')!=server_id]
-    if target:
-        delete_map(server_id,'env',target.get('env_keys') or list((target.get('env') or {}).keys())); delete_map(server_id,'header',target.get('header_keys') or list((target.get('headers') or {}).keys())); delete_map(server_id,'oauth',(target.get('oauth_secret_keys') or ['client_secret']) if target.get('oauth_client_id') else (target.get('oauth_secret_keys') or []))
-        from .mcp_oauth import delete_oauth_storage
+    if not target:
+        return False
+    # A concurrent UI removal must not delete the client info or token while
+    # another process is mid authorization. Do not silently invalidate the CLI.
+    from .mcp_oauth import initial_oauth_lock, delete_oauth_storage
+    from .credential_lock import CredentialLockError
+    lock=initial_oauth_lock(server_id)
+    try:
+        lock.acquire(timeout=0.25)
+    except CredentialLockError:
+        raise ValueError('OAuth authorization is in progress. Finish or cancel it before removing this server.') from None
+    try:
+        # Read again AFTER acquiring the lock: another removal may have won.
+        raw=_raw();before=list(raw.get('servers') or [])
+        target=next((s for s in before if s.get('id')==server_id),None)
+        if not target:return False
+        after=[s for s in before if s.get('id')!=server_id]
+        delete_map(server_id,'env',target.get('env_keys') or list((target.get('env') or {}).keys()))
+        delete_map(server_id,'header',target.get('header_keys') or list((target.get('headers') or {}).keys()))
+        delete_map(server_id,'oauth',(target.get('oauth_secret_keys') or ['client_secret']) if target.get('oauth_client_id') else (target.get('oauth_secret_keys') or []))
         delete_oauth_storage(server_id)
-    raw['servers']=after; _write(raw); return len(after)!=len(before)
+        raw['servers']=after;_write(raw)
+        return True
+    finally:
+        lock.release()
 
-def state(discovered:dict[str,list[str]]|None=None)->dict:
+def state(discovered:dict[str,list[str]]|None=None,*,pending_ids:set[str]|None=None)->dict:
     rules=load_rules(); discovered=discovered or {}
     servers=[{'id':'local-device','name':'Local Device MCP','transport':'builtin','enabled':True,'tools':[{'name':k,'permission':v.value} for k,v in rules.items()]}]
+    pending_ids=pending_ids or set()
     for s in custom_servers():
         names=discovered.get(s.get('id'),[])
         perms=s.get('tools') or {}
-        servers.append({'id':s.get('id'),'name':s.get('name'),'transport':s.get('transport','stdio'),'enabled':bool(s.get('enabled',True)),'command':s.get('command',''),'args':s.get('args',[]),'url':s.get('url',''),'has_env':bool(s.get('env')),'has_headers':bool(s.get('headers')),'oauth_configured':bool(s.get('oauth',{}).get('client_id')),'managed_integration':s.get('managed_integration',''),'tools':[{'name':n,'permission':perms.get(n,'confirm')} for n in names]})
+        servers.append({'id':s.get('id'),'name':s.get('name'),'transport':s.get('transport','stdio'),'enabled':bool(s.get('enabled',True)),'command':s.get('command',''),'args':s.get('args',[]),'url':s.get('url',''),'has_env':bool(s.get('env')),'has_headers':bool(s.get('headers')),'oauth_configured':bool(s.get('oauth',{}).get('client_id')),'oauth_status':('authorization_pending' if s.get('id') in pending_ids else 'connected' if names else 'not_connected'),'authorization_pending':s.get('id') in pending_ids,'managed_integration':s.get('managed_integration',''),'tools':[{'name':n,'permission':perms.get(n,'confirm')} for n in names]})
     return {'servers':servers}

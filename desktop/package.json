@@ -1,6 +1,6 @@
 {
   "name": "mcptoai-desktop",
-  "version": "0.2.14",
+  "version": "0.2.17",
   "private": true,
   "scripts": {
     "start": "electron .",
@@ -120,9 +120,11 @@
   "description": "MCPtoAI secure cross-platform desktop device bridge",
   "author": "BKTY LTD",
   "dependencies": {
-    "electron-updater": "^6.8.9"
+    "electron-updater": "^6.8.9",
+    "playwright-core": "1.65.1"
   },
   "overrides": {
-    "http-cache-semantics": "4.3.0"
+    "http-cache-semantics": "4.3.0",
+    "tar": "^8.0.2"
   }
 }

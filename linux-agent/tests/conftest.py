@@ -30,6 +30,11 @@ def isolated_vault(tmp_path, monkeypatch):
     localappdata.mkdir(parents=True)
     monkeypatch.setenv("APPDATA", str(appdata))
     monkeypatch.setenv("LOCALAPPDATA", str(localappdata))
+    # config modülü USER_SETTINGS'i içe aktarma anında gerçek kullanıcı dizininden okur;
+    # yukarıdaki HOME değişikliği ondan sonra gelir. Gerçek ayarlar (ör. workspace_root)
+    # testlere sızmasın diye her test boş ayarlarla başlar.
+    from mcptoai_linux import config as _config
+    monkeypatch.setattr(_config, "USER_SETTINGS", {})
     block_real_keyring(monkeypatch)
     backend = MemoryBackend()
     previous = secret_store.set_backend(backend)

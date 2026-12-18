@@ -1,4 +1,5 @@
 """MCP SDK 2 streamable HTTP transport with explicit client ownership."""
+from .user_agent import AGENT_USER_AGENT
 from contextlib import asynccontextmanager
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 import httpx2
@@ -6,7 +7,7 @@ import httpx2
 
 @asynccontextmanager
 async def streamablehttp_client(url, *, headers=None, timeout=20, auth=None):
-    client = create_mcp_http_client(headers=headers, timeout=httpx2.Timeout(timeout), auth=auth)
+    client = create_mcp_http_client(headers={**(headers or {}), "User-Agent": AGENT_USER_AGENT}, timeout=httpx2.Timeout(timeout), auth=auth)
     async with client:
         async with streamable_http_client(url, http_client=client) as streams:
             yield streams

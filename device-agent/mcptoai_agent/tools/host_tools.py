@@ -8,6 +8,7 @@ Kaynak: uhm-mac-app/server.py. Farklar:
 """
 
 from __future__ import annotations
+from ..user_agent import AGENT_USER_AGENT
 from ..process_spawn import run, create_subprocess_exec, create_subprocess_shell
 
 import inspect
@@ -314,7 +315,7 @@ def build_server(cfg: Settings, *, artifact_session_id: str | None = None) -> Fa
             return f"[ERROR] Dosya çok büyük (> {cfg.max_read_bytes} bayt)"
         return _truncate(target.read_text(encoding="utf-8", errors="replace"))
 
-    @mcp.tool(description="Create a folder under an approved workspace. An already-existing safe exact folder is a successful no-op; filenames, aliases, junctions and symlinks are refused. Explicit local approval required for creation.")
+    @mcp.tool(description="Create folders under an approved workspace. relative_path supports nested paths such as a/b/c: missing intermediate folders and the final folder are created by ONE create_folder tool call with ONE local approval (not separate sibling folders). Do not split a/b/c into separate calls. An already-existing safe exact folder is a successful no-op; filenames, aliases, junctions and symlinks are refused. Explicit local approval is required before creation.")
     @safe_tool
     def create_folder(workspace: str, relative_path: str, language: str = "en") -> str:
         from mcptoai_core.safe_subfolders import create_subfolder
@@ -485,7 +486,7 @@ def build_server(cfg: Settings, *, artifact_session_id: str | None = None) -> Fa
             raise ValueError("Invalid Replicate model slug")
         url = f"https://api.replicate.com/v1/models/{model}/predictions"
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Prefer": "wait=60"}
-        with httpx.Client(timeout=70.0, follow_redirects=False) as client:
+        with httpx.Client(timeout=70.0, follow_redirects=False, headers={"User-Agent": AGENT_USER_AGENT}) as client:
             response = client.post(url, headers=headers, json={"input": {"prompt": prompt, "aspect_ratio": aspect_ratio}})
             if response.status_code >= 400:
                 try: detail = response.json().get("detail") or response.json().get("error") or response.text
@@ -536,7 +537,7 @@ def build_server(cfg: Settings, *, artifact_session_id: str | None = None) -> Fa
         for _ in range(5):
             host, port, approved_ips = _resolve_public_http_url(current)
             transport = _pinned_transport(host, port, approved_ips)
-            with httpx.Client(transport=transport, follow_redirects=False, timeout=12.0, headers={"User-Agent":"MCPtoAI/0.1 (+https://mcptoai.com)"}) as client:
+            with httpx.Client(transport=transport, follow_redirects=False, timeout=12.0, headers={"User-Agent": AGENT_USER_AGENT}) as client:
                 r=client.get(current)
             if r.status_code in {301,302,303,307,308} and r.headers.get("location"):
                 current=str(httpx.URL(current).join(r.headers["location"])); continue

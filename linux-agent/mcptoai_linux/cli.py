@@ -45,9 +45,7 @@ def cmd_activity_recording(args):
     from .config import _user_settings, save_user_settings
     from .activity_recorder import recording_enabled
     if args.action in ("on", "off"):
-        settings=_user_settings()
-        settings["activity_recording_enabled"]=(args.action=="on")
-        save_user_settings(settings)
+        save_user_settings({"activity_recording_enabled": args.action=="on"})
         _restart_service_if_running()
     print("on" if recording_enabled() else "off")
 
@@ -328,8 +326,7 @@ def cmd_workspace(a) -> None:
                     print(f"  {home / name}")
         return
     if a.action == "reset":
-        current.pop("workspace_root", None)
-        save_user_settings(current)
+        save_user_settings({"workspace_root": None})
         print("Workspace reset to the default Desktop/Documents/Downloads folders.")
         _restart_service_if_running()
         return
@@ -338,8 +335,7 @@ def cmd_workspace(a) -> None:
         raise SystemExit(f"Workspace does not exist: {target}")
     if not target.is_dir():
         raise SystemExit(f"Workspace is not a directory: {target}")
-    current["workspace_root"] = str(target)
-    save_user_settings(current)
+    save_user_settings({"workspace_root": str(target)})
     print(f"Workspace: {target}")
     _restart_service_if_running()
 
@@ -399,7 +395,7 @@ def cmd_use(a) -> None:
     model = a.model or (current.get("model") if current.get("provider") == a.provider else "")
     if not model:
         raise SystemExit(f"Choose a model: mcptoai models {a.provider}   then   mcptoai use {a.provider} <model>")
-    save_user_settings({**current, "provider": a.provider, "model": model})
+    save_user_settings({"provider": a.provider, "model": model})
     print(f"Default: {a.provider} / {model}")
     _restart_service_if_running()
 
@@ -507,8 +503,7 @@ def cmd_history(a) -> None:
     if mode == new_mode:
         print("Conversation history: " + ("this device only" if new_mode == "local" else "MCPtoAI Cloud"))
         return
-    current["history_provider"] = new_mode
-    save_user_settings(current)
+    save_user_settings({"history_provider": new_mode})
     print("Conversation history: " + ("this device only" if new_mode == "local" else "MCPtoAI Cloud"))
     _restart_service_if_running()
 

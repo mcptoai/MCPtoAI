@@ -27,6 +27,22 @@ logger = logging.getLogger(__name__)
 
 _oauth_locks: dict[str, CredentialLock] = {}
 _oauth_locks_guard = threading.Lock()
+_initial_oauth_locks: dict[str, CredentialLock] = {}
+
+def initial_oauth_lock(server_id: str) -> CredentialLock:
+    """Serialize initial client registration+callback+token save, not refresh.
+
+    Different lock from refresh and vault mutation: the SDK may perform
+    token writes in child asyncio tasks, so the vault lock cannot be held.
+    """
+    safe = "".join(c for c in str(server_id) if c.isalnum() or c in "-_")[:128]
+    if not safe or safe != server_id:
+        raise ValueError("Invalid OAuth server id")
+    with _oauth_locks_guard:
+        return _initial_oauth_locks.setdefault(
+            safe, CredentialLock(lambda sid=safe: config_dir() / f"oauth-initial-{sid}.lock", timeout=15.0)
+        )
+
 
 def _oauth_lock(server_id: str) -> CredentialLock:
     # Refresh serialization must be separate from the vault mutation lock.
@@ -48,6 +64,7 @@ class FileTokenStorage:
     """MCP OAuth deposu: token'lar kasada, istemci bilgisi diskte."""
 
     def __init__(self, server_id: str):
+        self.on_oauth_stage = None
         self.server_id = server_id
         self.token_key = f"mcp:{server_id}:oauth_tokens"
         self.client_secret_key = f"mcp:{server_id}:oauth:client_secret"
@@ -92,8 +109,16 @@ class FileTokenStorage:
     async def set_tokens(self, tokens: OAuthToken) -> None:
         exp = time.time() + tokens.expires_in if tokens.expires_in else None
         value = json.dumps({"token": tokens.model_dump(mode="json"), "expires_at": exp}, separators=(",", ":"))
+        if callable(self.on_oauth_stage):
+            self.on_oauth_stage("token_exchange_success")
         await amutate(lambda s: s.__setitem__(self.token_key, value))
         self.last_expires_at = exp
+        # Read-back verifies vault visibility before reporting persistence.
+        saved = await self.get_tokens()
+        if saved is None:
+            raise CredentialStoreError("OAuth token was not persisted")
+        if callable(self.on_oauth_stage):
+            self.on_oauth_stage("token_saved")
 
     async def get_client_info(self):
         v = self._read().get("client_info")
@@ -162,6 +187,13 @@ class SafeOAuthClientProvider(OAuthClientProvider):
     Not: SDK'nın iç alanlarına (`_initialized`, `context.token_expiry_time`,
     `_auth_flow`) dayanır; testler bu alanların varlığını doğrular.
     """
+
+    async def _exchange_token_authorization_code(self, auth_code, code_verifier):
+        request=await super()._exchange_token_authorization_code(auth_code, code_verifier)
+        from .oauth_diagnostics import safe_token_request_metadata
+        logger.info("OAuth token request diagnostics %s", json.dumps(
+            safe_token_request_metadata(request,callback_url=OAUTH_CALLBACK_URL),sort_keys=True))
+        return request
 
     async def _reload_from_storage(self) -> None:
         storage = self.context.storage

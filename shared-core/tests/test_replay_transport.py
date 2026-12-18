@@ -62,3 +62,23 @@ def test_replay_cancel_propagates():
             await send_replay_events(CancelSocket(), lambda: True, 'after_seq', 0,
                                      None, {'s': [{'seq': 1}]}, {}, 's', interval=0)
     asyncio.run(run())
+
+
+def test_sparse_replay_carries_previous_sent_seq_chain():
+    # 5F-E: geçici (journal'a girmeyen) olayların boşluğu zincirle açıklanır.
+    async def run():
+        socket = Socket()
+        journal = {'s': [{'seq': 1}, {'seq': 3}, {'seq': 4}, {'seq': 7}]}
+        result = await send_replay_events(socket, lambda: True, 'after_seq', 1, None, journal, {}, 's', interval=0)
+        assert result == (7, 3, True)
+        assert [(p['seq'], p['replay_prev_seq']) for p in socket.packets] == [(3, 1), (4, 3), (7, 4)]
+    asyncio.run(run())
+
+
+def test_turn_replay_chain_starts_from_the_request_cursor():
+    async def run():
+        socket = Socket()
+        turns = {'s': {'t': [{'seq': 5}, {'seq': 8}]}}
+        await send_replay_events(socket, lambda: True, 'last_turn', 0, 't', {}, turns, 's', interval=0)
+        assert [(p['seq'], p['replay_prev_seq']) for p in socket.packets] == [(5, 0), (8, 5)]
+    asyncio.run(run())

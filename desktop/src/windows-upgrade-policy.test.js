@@ -16,8 +16,8 @@ test('Windows bundle validates both executables and stop targets both',()=>{
  assert.match(platform,/Device Agent installation incomplete/);
 });
 test('Windows Start and Stop use Task Scheduler, never independent supervisor spawn',()=>{
- assert.match(platform,/Enable-ScheduledTask -TaskName 'MCPtoAI Agent'/);
- assert.match(platform,/Disable-ScheduledTask -TaskName 'MCPtoAI Agent'/);
- assert.match(platform,/Stop-ScheduledTask -TaskName 'MCPtoAI Agent'/);
+ assert.match(platform,/Enable-ScheduledTask -TaskName \$name/);
+ assert.match(platform,/Disable-ScheduledTask -TaskName \$name/);
+ assert.match(platform,/Stop-ScheduledTask -TaskName \$name/);
  assert.doesNotMatch(platform,/Start-Process -FilePath/);
 });

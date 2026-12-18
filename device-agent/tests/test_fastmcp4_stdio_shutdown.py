@@ -47,6 +47,24 @@ def _pids(path):
 
 def _alive(pid):
     """Süreç çalışıyor mu? Linux'ta toplanmamış zombi süreç bitmiş sayılır."""
+    if os.name == 'nt':
+        # os.kill(pid, 0) is not a harmless existence check on Windows.
+        import win32api, win32event, pywintypes
+        try:
+            handle = win32api.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        except pywintypes.error as exc:
+            if exc.winerror == 87:  # ERROR_INVALID_PARAMETER: no such PID
+                return False
+            if exc.winerror == 5:
+                return True  # access denied is not proof of exit
+            raise
+        try:
+            result = win32event.WaitForSingleObject(handle, 0)
+            if result not in (0, 258):
+                raise RuntimeError('Unexpected process wait result')
+            return result == 258
+        finally:
+            handle.Close()
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

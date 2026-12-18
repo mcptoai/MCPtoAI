@@ -1,11 +1,15 @@
 """Outbound WebSocket client for MCPtoAI relay. No inbound port is opened."""
 from __future__ import annotations
+
+from mcptoai_core.documents import DocumentError
+from mcptoai_core.chat_attachments import ChatAttachments
 from .paths import config_dir
 import asyncio, collections, json, logging, random, uuid, os, time
 from .event_journal import EventJournal
 from .answer_sync import answer_sync_loop
 from urllib.parse import urlparse, parse_qs
 import websockets
+from websockets.exceptions import ConnectionClosed
 import os
 from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
@@ -106,6 +110,7 @@ class RelayClient:
                 if tid: turns.setdefault(tid,collections.deque(maxlen=500)).append(entry)
             while len(turns)>2: turns.popitem(last=False)
             if turns: self._turn_state[restored_sid]={'id':next(reversed(turns)),'active':False}
+        self._chat_attachments=ChatAttachments()
         self._receipts=receipt_store or MessageReceiptStore()
     async def _start_local_ipc(self):
         if os.name == "nt" or self._ipc_server: return
@@ -149,13 +154,18 @@ class RelayClient:
                     if self._job_watch_task is None or self._job_watch_task.done():
                         self._job_watch_task=asyncio.create_task(self._watch_jobs())
                     asyncio.create_task(self._send_mcp_state())
-                    await _receive_messages(ws, self._handle)
+                    try:
+                        await _receive_messages(ws, self._handle)
+                    finally:
+                        receiver = getattr(self, "_chat_attachments", None)
+                        if receiver is not None: receiver.close()
+                        self.ws=None
             except asyncio.CancelledError: raise
             except DeviceRemovedError as exc:
                 self.ws=None
                 logger.error("Device was removed server-side; reconnect loop stopped until explicit re-pair: %s",exc)
                 await asyncio.Event().wait()
-            except websockets.exceptions.ConnectionClosed as exc:
+            except ConnectionClosed as exc:
                 self.ws=None
                 if getattr(exc,"code",None) == 4404:
                     try:
@@ -174,7 +184,7 @@ class RelayClient:
                 sleep_for,delay=_reconnect_delay(delay,self.cfg.reconnect_max_seconds,random.random())
                 await asyncio.sleep(sleep_for)
     async def _send_hello(self):
-        await self._send({"type":"hello","role":"device","protocol":1,"capabilities":["event_replay_v1","message_dedupe_v1","turn_replay_v1","replay_complete_v1","turn_cancel_v1","activity_settings_v1","activity_metadata_v1","activity_list_v1"],"event_epoch":self._event_epoch})
+        await self._send({"type":"hello","role":"device","protocol":1,"capabilities":["event_replay_v1","message_dedupe_v1","turn_replay_v1","replay_complete_v1","turn_cancel_v1","activity_settings_v1","activity_metadata_v1","activity_list_v1","document_processing_v1","chat_attachments_v1"],"event_epoch":self._event_epoch})
     async def _send_event(self,session_id,event,turn_id=None):
         sid=str(session_id or "")
         seq=self._event_seq.get(sid,0)+1; self._event_seq[sid]=seq
@@ -327,10 +337,10 @@ class RelayClient:
             if action == 'set_recording':
                 if type(msg.get('enabled')) is not bool:
                     raise ValueError('Invalid recording setting')
-                settings = dict(self.cfg.user_settings or {})
-                settings['activity_recording_enabled'] = msg['enabled']
-                await asyncio.to_thread(save_user_settings, settings)
-                self.cfg.user_settings = settings
+                settings = await asyncio.to_thread(
+                    save_user_settings, {'activity_recording_enabled': msg['enabled']})
+                self.cfg.user_settings.clear()
+                self.cfg.user_settings.update(settings)
                 for session in self.sessions.values():
                     recorder = getattr(session, '_activity', None)
                     if recorder is not None:
@@ -344,6 +354,12 @@ class RelayClient:
 
     async def _handle(self,msg):
         typ=msg.get("type")
+        if typ in {"file_offer", "file_chunk", "file_finish", "file_cancel"}:
+            if self.ws is None: return
+            response = await self._chat_attachments.handle(msg)
+            if response is not None:
+                await self._send(response)
+                return
         if typ=="hello": asyncio.create_task(self._send_hello()); return
         if typ=="message": asyncio.create_task(self._run_message(msg)); return
         if typ=="turn_cancel": asyncio.create_task(self._cancel_turn(msg)); return
@@ -563,7 +579,7 @@ class RelayClient:
             for session in self.sessions.values():
                 session.remote_tools=remote_tools
                 session.server_aliases=aliases
-                session.policy=__import__("mcptoai_linux.policy",fromlist=["ToolPolicy"]).ToolPolicy(rules={**load_rules(),**remote_rules})
+                session.policy=__import__("mcptoai_linux.policy",fromlist=["ToolPolicy"]).ToolPolicy(rules={**load_rules(),**remote_rules},rule_provider=lambda tool: load_rules().get(tool))
             await self._send({"type":"mcp_state",**mcp_state(discovered)})
         except Exception as exc:
             logger.warning("MCP discovery task failed: %s",exc)
@@ -579,6 +595,7 @@ class RelayClient:
                 raise PermissionError("Local stdio MCP servers must be added on this device.")
             # Kasa yazımı kilit bekleyebilir; olay döngüsünü bloklamamak için thread'de çalışır.
             await asyncio.to_thread(add_server,msg.get("name") or "",msg.get("command") or "",msg.get("args") or [],msg.get("env") or {},msg.get("transport") or "streamable-http",msg.get("url") or "",msg.get("headers") or {})
+            self._invalidate_pending_permissions()
             self.sessions.clear(); await self._send_mcp_state()
         except Exception as exc:
             await self._send({"type":"mcp_state","error":f"{type(exc).__name__}: {exc}",**mcp_state()})
@@ -596,6 +613,7 @@ class RelayClient:
                 patch.pop(key,None)
         await asyncio.to_thread(update_server,server_id,patch)
         await self._close_stdio(server_id)
+        self._invalidate_pending_permissions()
         self.sessions.clear(); await self._send_mcp_state()
 
     async def _remove_mcp_server(self,msg):
@@ -605,7 +623,22 @@ class RelayClient:
             await self._send({"type":"mcp_state","error":"PermissionError: Local stdio MCP servers must be removed on this device.",**mcp_state()}); return
         await asyncio.to_thread(remove_server,server_id)
         await self._close_stdio(server_id)
+        self._invalidate_pending_permissions()
         self.sessions.clear(); await self._send_mcp_state()
+
+    def _invalidate_pending_permissions(self):
+        """A permission change invalidates remembered grants and outstanding approvals.
+
+        Approval futures resolve False instead of being cancelled, so the
+        original request cannot turn an old allow into an execution.
+        """
+        for session in self.sessions.values():
+            session.policy.session_grants.clear()
+        for aid, entry in list(self.pending_approvals.items()):
+            future, _session_id = entry
+            if not future.done():
+                future.set_result(False)
+        self.pending_approvals.clear()
 
     async def _update_mcp_config(self,msg):
         server_id=msg.get("server_id")
@@ -634,7 +667,14 @@ class RelayClient:
                     if value in ("deny","confirm","auto"):
                         safe[name]=value
                 await asyncio.to_thread(update_server,server_id,{"tools":safe})
-            self.sessions.clear()
+            self._invalidate_pending_permissions()
+            # Keep active turns alive, but never retain a stale permission snapshot.
+            refreshed=load_rules()
+            for session in self.sessions.values():
+                for tool in list(session.policy.rules):
+                    if tool in refreshed:
+                        session.policy.rules[tool]=refreshed[tool]
+                session.policy.session_grants.clear()
             await self._send_mcp_state()
         except Exception as exc:
             await self._send({"type":"mcp_state","error":f"{type(exc).__name__}: {exc}",**mcp_state()})
@@ -652,8 +692,13 @@ class RelayClient:
         if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+",model) or len(model)>160:
             await self._send({"type":"media_settings","error":"Invalid Replicate model slug"}); return
         from .config import save_user_settings
-        current=dict(self.cfg.user_settings or {}); current["replicate_image_model"]=model; save_user_settings(current)
-        self.cfg.user_settings=current
+        try:
+            current = await asyncio.to_thread(save_user_settings, {"replicate_image_model": model})
+        except (ValueError, OSError) as exc:
+            await self._send({"type": "media_settings", "error": type(exc).__name__})
+            return
+        self.cfg.user_settings.clear()
+        self.cfg.user_settings.update(current)
         await self._send_media_settings()
 
     async def _send_providers(self):
@@ -726,6 +771,7 @@ class RelayClient:
             await self._send_event(sid,{"type":"error","code":"turn_in_progress","message":"A turn is already running in this conversation. Wait for it to finish or stop it first."})
             return
         text=str(msg.get("message") or "").strip()
+        if not text and (msg.get("attachments") is not None or "attachment_ids" in msg): text="Please review the attached files."
         if not text or len(text.encode("utf-8"))>256*1024: return
         requested_provider=str(msg.get("provider") or self.cfg.provider).strip()
         try: provider_cfg=self._chat_provider_cfg(requested_provider)
@@ -748,7 +794,7 @@ class RelayClient:
         if session is None:
             provider=make_provider(provider_cfg)
             provider.model=requested_model
-            session=self.sessions[session_key]=AgentSession(provider_cfg,provider,build_server(provider_cfg, artifact_session_id=sid),policy=__import__("mcptoai_linux.policy",fromlist=["ToolPolicy"]).ToolPolicy(rules={**load_rules(),**{name:__import__("mcptoai_linux.policy",fromlist=["Decision"]).Decision((self._remote_tool_map[name][0].get("tools") or {}).get(self._remote_tool_map[name][1],"confirm")) for name in self._remote_tool_specs}}),remote_tools=list(self._remote_tool_specs.values()),remote_caller=self._call_remote_tool,server_aliases=self._server_aliases())
+            session=self.sessions[session_key]=AgentSession(provider_cfg,provider,build_server(provider_cfg, artifact_session_id=sid),policy=__import__("mcptoai_linux.policy",fromlist=["ToolPolicy"]).ToolPolicy(rule_provider=lambda tool: load_rules().get(tool),rules={**load_rules(),**{name:__import__("mcptoai_linux.policy",fromlist=["Decision"]).Decision((self._remote_tool_map[name][0].get("tools") or {}).get(self._remote_tool_map[name][1],"confirm")) for name in self._remote_tool_specs}}),remote_tools=list(self._remote_tool_specs.values()),remote_caller=self._call_remote_tool,server_aliases=self._server_aliases())
         session.activity_session_id=sid
         session.activity_provider=requested_provider
         self._session_last_used[session_key]=now
@@ -796,17 +842,28 @@ class RelayClient:
                 self.pending_approvals.pop(aid,None)
                 await self._send_event(sid,{"type":"approval_resolved","approval_id":aid,"status":outcome},turn_id=turn_id)
         capability=str(msg.get("capability") or "").strip().casefold()
+        attachments = None
         try:
+            if msg.get("attachments") is not None:
+                raise DocumentError("invalid_attachments", "Inline relay attachments are unsupported. Use file transfers.")
+            if "attachment_ids" in msg:
+                if self.ws is None:
+                    raise DocumentError("invalid_attachments", "Attachment connection was lost. Files were not sent to the model.")
+                attachments = self._chat_attachments.consume(msg["attachment_ids"], sid, message_id)
+            if capability and attachments is not None: raise DocumentError("unsupported_route", "Attachments are supported only in chat turns.")
             if capability: await session.run_capability(capability,text,approver,emit)
-            else: await session.run(text,approver,emit,images=images,language=msg.get("language"),context=context,preferred_mcp_server_ids=preferred)
+            else: await session.run(text,approver,emit,images=images,language=msg.get("language"),context=context,preferred_mcp_server_ids=preferred,attachments=attachments)
         except asyncio.CancelledError:
             if turn_id not in self._cancel_requested: raise
             task=asyncio.current_task()
             if task is not None and hasattr(task,"uncancel"): task.uncancel()
             await emit({"type":"cancelled","status":"cancelled","message":"Stopped. Actions that already completed are not undone."})
             if message_id: self._receipts.finish(message_id,"cancelled")
+        except DocumentError as exc:
+            await emit({"type":"error","code":exc.code,"message":str(exc)})
+            if message_id: self._receipts.finish(message_id,"failed")
         except Exception as exc:
-            logger.exception("Agent session failed"); await emit({"type":"error","message":f"{type(exc).__name__}: {exc}"})
+            if attachments is None: logger.exception("Agent session failed"); await emit({"type":"error","message":f"{type(exc).__name__}: {exc}"})
             if message_id: self._receipts.finish(message_id,"failed")
         else:
             if message_id: self._receipts.finish(message_id,"completed")

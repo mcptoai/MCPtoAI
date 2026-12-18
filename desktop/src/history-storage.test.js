@@ -11,7 +11,9 @@ assert(preload.includes("historyStorage:"));
 assert(preload.includes("setHistoryStorage:"));
 assert(html.includes('id="historyStorageSelect"'));
 assert(html.includes('value="remote" disabled'));
-assert(renderer.includes("currentHistoryProvider='mcptoai'"));
+// Fail-closed: açık ve geçerli bir cloud seçimi yoksa geçmiş yerelde kalır (sahip kararı 2026-12-12).
+assert(renderer.includes("currentHistoryProvider='local'"));
+assert(!renderer.includes("currentHistoryProvider='mcptoai'"));
 assert(renderer.includes("setHistoryStorage(next)"));
 assert(renderer.includes("History stays on this device"));
 console.log('history storage UI/IPC: OK');

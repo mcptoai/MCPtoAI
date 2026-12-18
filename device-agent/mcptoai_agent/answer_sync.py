@@ -16,6 +16,8 @@ async def sync_answers(cfg, journal):
         for item in list(entries):
             if item.get('history_saved') or item.get('event',{}).get('type')!='text': continue
             ev=item['event']
+            # İkinci katman (5C): geçici tarayıcı cevabı asla history'ye senkronlanmaz.
+            if ev.get('persist') is False or ev.get('ephemeral') is True: continue
             key=f"{sid}:{item.get('event_epoch','')}:{item.get('turn_id','')}:{item.get('seq','')}"
             try:
                 if managed:

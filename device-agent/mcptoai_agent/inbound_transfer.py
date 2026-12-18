@@ -223,6 +223,15 @@ class InboundStaging:
         parent = self.target.parent
         if parent.is_symlink():
             raise PermissionError('Symlinked workspace directory')
+        if os.name == 'nt':
+            from mcptoai_core._windows_subfolders import write_windows_inbound_file
+            try:
+                write_windows_inbound_file(self.target, self.temp, MAX_CHUNK_BYTES)
+            except FileExistsError as exc:
+                raise DestinationExistsError('target', 'exclusive_create') from exc
+            finally:
+                self.temp.close()
+            return self.target
         directory = os.open(parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)
                             | getattr(os, 'O_NOFOLLOW', 0))
         created = False

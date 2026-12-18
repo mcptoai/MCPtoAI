@@ -13,7 +13,7 @@ ARTIFACT_EXTENSIONS = frozenset({
 })
 MAX_ARTIFACT_BYTES = 1024 * 1024 * 1024
 PATH_FIELDS = {"read_file": "path", "write_file": "path", "list_dir": "path",
-               "find_files": "root", "send_artifact": "path"}
+               "find_files": "root", "send_artifact": "path", "create_folder": "workspace"}
 # Shell araçları ve uzak MCP sunucuları burada kasıtlı olarak kapsam dışındadır.
 
 
@@ -25,6 +25,23 @@ def validate(tool: str, args: dict, cfg) -> tuple[str | None, dict]:
     raw = args.get(field)
     if not isinstance(raw, str) or not raw.strip():
         return "Invalid path argument", {}
+    if tool == "create_folder":
+        from mcptoai_core.safe_subfolders import _parts
+        try:
+            _parts(args.get("relative_path"))
+            raw_workspace = args.get("workspace")
+            if not isinstance(raw_workspace, str) or not raw_workspace:
+                return "Invalid workspace argument", {}
+            selected = Path(raw_workspace).expanduser()
+            if not selected.is_absolute() or selected.is_symlink():
+                return "Workspace must be an approved absolute directory", {}
+            selected = selected.resolve(strict=True)
+            if selected not in {root.resolve(strict=True) for root in cfg.allowed_roots if root.is_dir()}:
+                return "Workspace is not an approved root", {}
+            check_path(selected.joinpath(*_parts(args["relative_path"])), write=True)
+            return None, {"file_action": "create folder", "relative_path": args["relative_path"]}
+        except (ValueError, PermissionError, OSError) as exc:
+            return f"Subfolder denied ({type(exc).__name__})", {}
     try:
         candidate = Path(_windows_long_path(raw) if __import__("os").name == "nt" else raw).expanduser().resolve(strict=False)
         check_path(candidate, write=tool == "write_file")
@@ -51,6 +68,8 @@ def validate(tool: str, args: dict, cfg) -> tuple[str | None, dict]:
                 return "Unsupported artifact file extension", {}
             return None, {"file_size_bytes": size, "file_type": ext}
         if tool == "write_file":
+            if not candidate.parent.is_dir():
+                return "Parent folder must already exist", {}
             content = args.get("content")
             if not isinstance(content, str):
                 return "Invalid content argument", {}

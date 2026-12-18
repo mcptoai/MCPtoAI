@@ -13,7 +13,9 @@ function fixture({platform='darwin',current=mac,previous='0.2.5',entries=[]}={})
     enumerate:()=>state.entries,
     terminate:async e=>{state.killed.push(e.pid);state.entries=state.entries.filter(x=>x.pid!==e.pid);return true},
     serviceRestart:async()=>{state.restarts++;state.entries=state.entries.filter(e=>e.pid!==101);state.entries.push({pid:501,exe:current,commandLine:current+' connect'});return {ok:true}},
-    servicePid:async()=>501,
+    servicePid:async()=>state.entries.find(e=>e.pid===501)?.pid||state.entries.find(e=>e.exe===current&&/ connect$/.test(e.commandLine))?.pid||null,
+    processStartedAt:async()=>Date.now(),
+    installedAt:async()=>Date.now()-10000,
     serviceStop:async()=>{state.stops++;return {ok:true}},
     serviceStart:async()=>{state.starts++;return {ok:true}}};
   return {state,ops};
@@ -69,11 +71,11 @@ test('delayed launchd PID after kickstart writes marker and preserves new connec
  assert.equal(result.ok,true);assert.equal(result.keeper,501);
  assert.equal(f.state.restarts,1);assert.equal(f.state.written,'0.2.7');assert.ok(polls>=4);
 });
-test('launchd PID unavailable but newly started sole connect allows marker persistence',async()=>{
+test('launchd PID unavailable never allows marker persistence',async()=>{
  const f=fixture({previous:null,entries:[{pid:101,exe:mac}]});
- f.ops.probeVersion=async()=> '0.2.7';f.ops.servicePid=async()=>null;
+ f.ops.probeVersion=async()=> '0.2.7';f.ops.servicePid=async()=>null;f.ops.restartVerifyMs=150;
  const result=await handoverOnStartup(f.ops);
- assert.equal(result.ok,true);assert.equal(result.fallback,true);assert.equal(f.state.written,'0.2.7');
+ assert.equal(result.ok,false);assert.equal(f.state.written,null);
 });
 
 test('real macOS ps output: spaced bundle path, connect only, Drive excluded',()=>{
@@ -143,11 +145,11 @@ test('without a known build only the version is compared (development runs)',asy
 });
 
 // DMG ile değiştirme: eski agent zaten kapanmış, launchd hizmeti henüz kayıtlı değil.
-test('restart unavailable with no running agent writes marker without restarting anything',async()=>{
+test('restart unavailable with no running agent fails without writing marker',async()=>{
   const f=fixture({previous:'0.2.6',entries:[]});
   f.ops.serviceRestart=async()=>({ok:false,timedOut:false,stderr:'not registered'});
   const r=await handoverOnStartup(f.ops);
-  assert.equal(r.ok,true);assert.equal(r.noRunningAgent,true);assert.equal(f.state.written,'0.2.7');assert.deepEqual(f.state.killed,[]);
+  assert.equal(r.ok,false);assert.equal(f.state.written,null);assert.deepEqual(f.state.killed,[]);
 });
 
 test('Windows same build preserves supervisor, connect, cloud IPC and background tasks',async()=>{
@@ -190,4 +192,139 @@ test('Windows upgraded Agent stores Desktop version AND exact build at first sta
   assert.match(text,/agentHandover\.markerData\(app\.getVersion\(\),build\)/);
   assert.match(text,/build-info\.json/);
   assert.match(text,/skipHandover=true/);
+});
+
+test('same marker and stopped launchd Agent cannot count as success',async()=>{
+ const f=fixture({previous:'0.2.7',entries:[]});
+ f.ops.serviceRestart=async()=>({ok:false,timedOut:false,stderr:'not registered'});
+ const result=await handoverOnStartup(f.ops);
+ assert.equal(result.ok,false);assert.equal(f.state.written,null);
+});
+test('same marker but stale PID forces new handover',async()=>{
+ const f=fixture({previous:'0.2.7',entries:[{pid:101,exe:mac}]});
+ f.ops.processStartedAt=async()=>100;
+ f.ops.installedAt=async()=>10000;
+ const result=await handoverOnStartup(f.ops);
+ assert.equal(result.ok,true);assert.equal(result.keeper,501);
+});
+
+
+test('already verified launchd PID is not kicked a second time during handover',async()=>{
+ const f=fixture({previous:'0.2.14',entries:[{pid:501,exe:mac}]});
+ f.ops.verifiedPid=501;f.ops.probeVersion=async()=> '0.2.7';
+ const result=await handoverOnStartup(f.ops);
+ assert.equal(result.ok,true);assert.equal(result.alreadyVerified,true);
+ assert.equal(result.keeper,501);assert.equal(f.state.restarts,0);
+ assert.equal(f.state.written,'0.2.7');
+});
+
+
+test('multiuser: same signed executable is filtered to the current UID only',()=>{
+ const {parseMacPs}=require('./agent-handover');
+ const out=[
+   '501 1800 '+mac+' connect',
+   '502 1900 '+mac+' connect',
+   '501 2000 '+mac+' google-drive-mcp',
+   '503 2100 '+mac+' connect',
+ ].join('\n');
+ const ours=parseMacPs(out,501);
+ assert.deepEqual(ours.map(x=>x.pid),[1800,2000]);
+ assert.deepEqual(ours.filter(x=>/ connect$/.test(x.commandLine)).map(x=>x.pid),[1800]);
+ assert.equal(parseMacPs('1800 '+mac+' connect',501).length,0);
+});
+
+test('multiuser: duplicate cleanup never targets other UID with same path',async()=>{
+ const {parseMacPs,handoverOnStartup}=require('./agent-handover');
+ const raw=['501 100 '+mac+' connect','502 200 '+mac+' connect','501 300 '+mac+' connect'].join('\n');
+ const killed=[];
+ const f=fixture({previous:'0.2.7',entries:[]});
+ f.ops.enumerate=()=>parseMacPs(raw,501).filter(e=>!killed.includes(e.pid));
+ f.ops.servicePid=async()=>100;
+ f.ops.terminate=async entry=>{killed.push(entry.pid);return true};
+ f.ops.probeVersion=async()=> '0.2.7';
+ f.ops.processStartedAt=async()=>10000;f.ops.installedAt=async()=>1000;
+ const result=await handoverOnStartup(f.ops);
+ assert.deepEqual(killed,[300]);
+ assert.equal(killed.includes(200),false);
+});
+
+
+test('multiuser parser fails closed on missing UID and ignores foreign sole Agent',()=>{
+ const {parseMacPs}=require('./agent-handover');
+ assert.deepEqual(parseMacPs('502 42 '+mac+' connect',501),[]);
+ assert.deepEqual(parseMacPs('42 '+mac+' connect',501),[]);
+ assert.deepEqual(parseMacPs('not-an-uid 42 '+mac+' connect',501),[]);
+});
+
+
+test('PID revalidation refuses cross-user process even if executable and PID match',()=>{
+ const {verifyMacStopTarget}=require('./agent-handover');
+ const entry={pid:100,exe:mac,commandLine:mac+' connect',uid:501};
+ assert.equal(verifyMacStopTarget(entry,'502 100 '+mac+' connect',501),false);
+ assert.equal(verifyMacStopTarget(entry,'501 100 '+mac+' google-drive-mcp',501),false);
+ assert.equal(verifyMacStopTarget(entry,'501 100 /usr/bin/something connect',501),false);
+ assert.equal(verifyMacStopTarget(entry,'501 100 '+mac+' connect',501),true);
+});
+
+
+test('Windows handover selection accepts only matching current owner SID and known agent connect/supervise',()=>{
+ const {parseWindowsProcesses}=require('./agent-handover');
+ const local='S-1-5-21-100-200-300-501',foreign='S-1-5-21-100-200-300-502';
+ const records=[
+  {ProcessId:101,ExecutablePath:win,CommandLine:win+' connect',OwnerSid:local},
+  {ProcessId:102,ExecutablePath:win,CommandLine:win+' connect',OwnerSid:foreign},
+  {ProcessId:103,ExecutablePath:win,CommandLine:win+' google-drive-mcp',OwnerSid:local},
+  {ProcessId:104,ExecutablePath:'C:\\Other\\unrelated.exe',CommandLine:'C:\\Other\\unrelated.exe connect',OwnerSid:local},
+  {ProcessId:105,ExecutablePath:win,CommandLine:win+' connect',OwnerSid:null},
+  {ProcessId:106,ExecutablePath:win,CommandLine:win+' supervise',OwnerSid:local}
+ ];
+ const parsed=parseWindowsProcesses(JSON.stringify({CurrentSid:local,Processes:records}));
+ assert.deepEqual(parsed.map(x=>x.pid),[101,106]);
+ assert.deepEqual(parsed.map(x=>x.ownerSid),[local,local]);
+ assert.deepEqual(parseWindowsProcesses(JSON.stringify({Processes:records})),[]);
+ assert.deepEqual(parseWindowsProcesses(JSON.stringify({CurrentSid:'invalid',Processes:records})),[]);
+});
+
+test('Windows SID-filtered enumerator cannot handover foreign user connect',async()=>{
+ const {parseWindowsProcesses}=require('./agent-handover');
+ const currentSid='S-1-5-21-10-20-30-1001',foreign='S-1-5-21-10-20-30-1002';
+ const raw=JSON.stringify({CurrentSid:currentSid,Processes:[
+  {ProcessId:301,ExecutablePath:win,CommandLine:win+' connect',OwnerSid:currentSid},
+  {ProcessId:302,ExecutablePath:win,CommandLine:win+' connect',OwnerSid:foreign}
+ ]});
+ let entries=parseWindowsProcesses(raw);
+ const f=fixture({platform:'win32',current:win,previous:'0.2.6',entries:[]});
+ f.ops.enumerate=()=>entries;
+ f.ops.terminate=async e=>{f.state.killed.push(e.pid);entries=entries.filter(x=>x.pid!==e.pid);return true};
+ const r=await handoverOnStartup(f.ops);
+ assert.equal(r.ok,true);
+ assert.deepEqual(f.state.killed,[301]);
+ assert.equal(f.state.killed.includes(302),false);
+});
+
+test('Windows termination rechecks SID, command, executable before CIM Terminate',()=>{
+ const {stopOwnedWindowsConnect}=require('./agent-handover');
+ const local='S-1-5-21-10-20-30-1001';
+ const e={pid:456,exe:win,commandLine:win+' connect',ownerSid:local};
+ let observed='';
+ const run=(cmd,args,opts)=>{
+  assert.equal(cmd,'powershell.exe');
+  assert.equal(args[2],'-EncodedCommand');
+  observed=Buffer.from(args[3],'base64').toString('utf16le');
+  assert.equal(opts.windowsHide,true);
+  return '';
+ };
+ assert.equal(stopOwnedWindowsConnect(e,run),true);
+ assert.match(observed,/WindowsIdentity.*GetCurrent\(\)\.User\.Value/);
+ assert.match(observed,/GetOwnerSid/);
+ assert.match(observed,/\$owner -ne \$sid/);
+ assert.match(observed,/\$proc\.ExecutablePath -ine \$expected/);
+ assert.match(observed,/\$proc\.CommandLine -notmatch/);
+ assert.match(observed,/Invoke-CimMethod -InputObject \$proc -MethodName Terminate/);
+ let calls=0;
+ assert.equal(stopOwnedWindowsConnect({...e,ownerSid:''},()=>{calls++;}),false);
+ assert.equal(stopOwnedWindowsConnect({...e,ownerSid:'not-a-sid'},()=>{calls++;}),false);
+ assert.equal(stopOwnedWindowsConnect({...e,commandLine:win+' google-drive-mcp'},()=>{calls++;}),false);
+ assert.equal(calls,0);
+ assert.equal(stopOwnedWindowsConnect(e,()=>{throw Error('SID mismatch or access denied')}),false);
 });

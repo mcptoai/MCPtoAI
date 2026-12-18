@@ -5,6 +5,7 @@ expiration, per-user quota and authenticated downloads. A user approval for the
 send_artifact tool is mandatory even if a session granted other read/write tools.
 """
 from __future__ import annotations
+from .user_agent import AGENT_USER_AGENT
 
 import asyncio
 import hashlib
@@ -45,7 +46,7 @@ async def upload_artifact(cfg: Settings, file_path: Path, *, session_id: str | N
     headers = {"Authorization": f"Bearer {token}"}
     endpoint = cfg.server_url.rstrip("/") + "/api/artifacts/"
     timeout = httpx.Timeout(120.0, connect=20.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+    async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=timeout, follow_redirects=False) as client:
         init = await client.post(endpoint, headers=headers, json={
             "device_id": device_id, "filename": root.name,
             "size": root.stat().st_size, "sha256": sha.hexdigest(),

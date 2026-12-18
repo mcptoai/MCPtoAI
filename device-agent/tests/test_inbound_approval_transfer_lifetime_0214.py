@@ -88,10 +88,14 @@ def test_mkdirat_errno_and_component_are_preserved(tmp_path):
         if kwargs.get('dir_fd') is not None and name=='Heictest':
             raise PermissionError(errno.EACCES,'simulated mkdirat denial',name)
         return original(name,*args,**kwargs)
-    with patch('mcptoai_core.safe_subfolders.os.mkdir',side_effect=denied):
+    def native_denied(handle, component):
+        raise PermissionError(errno.EACCES, 'simulated native directory denial', component)
+    fault = (patch('mcptoai_core._windows_subfolders._make_child', side_effect=native_denied)
+             if os.name == 'nt' else patch('mcptoai_core.safe_subfolders.os.mkdir', side_effect=denied))
+    with fault:
         with pytest.raises(PermissionError) as raised:
             s.finish(consume_grant=lambda:True,revalidate_destination=lambda:s.target)
-    assert raised.value.operation=='mkdirat'
+    assert raised.value.operation == ('nt_create_directory' if os.name == 'nt' else 'mkdirat')
     assert raised.value.kind=='subfolder'
     assert raised.value.path_component=='Heictest'
     assert raised.value.errno==errno.EACCES
@@ -142,11 +146,14 @@ def test_relay_mkdirat_denial_logs_exact_operation_and_relative_component(tmp_pa
         if name=='Heictest' and kwargs.get('dir_fd') is not None:
             raise PermissionError(errno.EACCES,'injected test EACCES',name)
         return original(name,*args,**kwargs)
+    def native_denied(handle, component):
+        raise PermissionError(errno.EACCES, 'injected native EACCES', component)
+    fault = (patch('mcptoai_core._windows_subfolders._make_child', side_effect=native_denied)
+             if os.name == 'nt' else patch('mcptoai_core.safe_subfolders.os.mkdir', side_effect=fail_mkdir))
     async def scenario():
         with patch('mcptoai_agent.relay_client.sys.platform','linux'), \
              patch('mcptoai_agent.inbound_approval.paired_identity',return_value=('owner','device')), \
-             patch('mcptoai_agent.inbound_approval.local_headless_prompt',return_value=True), \
-             patch('mcptoai_core.safe_subfolders.os.mkdir',side_effect=fail_mkdir):
+             patch('mcptoai_agent.inbound_approval.local_headless_prompt',return_value=True), fault:
             await c._handle_inbound_upload(offer)
             assert c._send.await_args.args[0]['status']=='ready'
             await c._handle_inbound_upload({'type':'file_chunk','transfer_id':tid,
@@ -157,7 +164,7 @@ def test_relay_mkdirat_denial_logs_exact_operation_and_relative_component(tmp_pa
     asyncio.run(scenario())
     assert not (tmp_path/'Heictest').exists()
     failure='\n'.join(r.getMessage() for r in caplog.records if 'Inbound upload rejected' in r.getMessage())
-    assert 'operation=mkdirat' in failure
+    assert ('operation=nt_create_directory' if os.name == 'nt' else 'operation=mkdirat') in failure
     assert 'path_kind=subfolder' in failure
     assert 'subfolder=Heictest' in failure
     assert 'component=Heictest' in failure

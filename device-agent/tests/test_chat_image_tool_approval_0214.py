@@ -1,5 +1,6 @@
 """Saved image path never inherits AUTO/session tool permissions."""
 import asyncio
+import json
 from dataclasses import replace
 from io import BytesIO
 from PIL import Image
@@ -41,9 +42,10 @@ def test_current_turn_image_forces_tool_confirmation(tmp_path,permission,approva
     async def emit(event):events.append(event)
     asyncio.run(session.run('Process saved image',approver,emit,saved_device_images=[str(image)]))
     assert len(calls)==expected_calls
-    assert len(model.prompts)>=1 and str(image) in model.prompts[0]
+    assert len(model.prompts)>=1
+    assert json.dumps([str(image)], ensure_ascii=False) in model.prompts[0]
     # Saved path is not independently added to persisted chat history content.
-    assert all(str(image) not in str(item.get('content','')) for item in session.history if item.get('role')=='user')
+    assert all(str(image) not in str(item.get('content','')) and json.dumps(str(image), ensure_ascii=False)[1:-1] not in str(item.get('content','')) for item in session.history if item.get('role')=='user')
     if not approval or permission is Decision.DENY:
         assert any(e.get('type')=='tool_result' and e.get('is_error') for e in events)
 

@@ -3,6 +3,7 @@
 The OAuth lifecycle must be installed before this provider can be selected.
 """
 from __future__ import annotations
+from ..user_agent import AGENT_USER_AGENT
 import httpx
 from .base import Provider, ToolSpec
 from .siwc_responses import parse_events, request_payload
@@ -34,12 +35,17 @@ class SIWCProvider(Provider):
             raise RuntimeError('ChatGPT sign-in required')
         payload=request_payload(self.model,system,messages,tools)
         if self._client is None:
-            async with httpx.AsyncClient(timeout=90) as client:
+            from ..provider_guard import guarded_event_hooks
+            async with httpx.AsyncClient(headers={"User-Agent": AGENT_USER_AGENT}, timeout=90,
+                                         event_hooks=guarded_event_hooks()) as client:
                 return await self._request(client,token,payload)
         return await self._request(self._client,token,payload)
 
     @staticmethod
     async def _request(client, token, payload):
+        # Token alımı gibi asenkron hazırlıklardan sonra, gerçek gönderimden hemen önce.
+        from ..provider_guard import ensure_provider_request_allowed
+        ensure_provider_request_allowed()
         async with client.stream('POST',ENDPOINT,json=payload,headers={
             'Authorization':'Bearer '+token,'Accept':'text/event-stream'}) as response:
             response.raise_for_status()

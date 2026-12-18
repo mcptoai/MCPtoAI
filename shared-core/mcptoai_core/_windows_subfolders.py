@@ -265,7 +265,12 @@ def ensure_windows_inbound_subfolder(root: Path, parts: tuple[str, ...], *, chec
             aliases = [name for name in entries if unicodedata.normalize('NFC', name).casefold() == folded]
             if aliases and aliases != [component]:
                 raise FileExistsError('subfolder_name_collision')
-            child = _open_existing_child(handle, component) if aliases else _make_child(handle, component)
+            from .safe_subfolders import _tag_inbound_error
+            try:
+                child = _open_existing_child(handle, component) if aliases else _make_child(handle, component)
+            except PermissionError as exc:
+                raise _tag_inbound_error(exc, 'nt_open_child' if aliases else 'nt_create_directory',
+                                         'subfolder', component)
             if not aliases:
                 created.append(child)
             opened.append(child)
@@ -282,3 +287,102 @@ def ensure_windows_inbound_subfolder(root: Path, parts: tuple[str, ...], *, chec
                 _remove_created_empty_directory(child)
         for item in reversed(opened):
             _KERNEL.CloseHandle(item)
+
+
+def write_windows_inbound_file(target: Path, source, chunk_size: int) -> None:
+    """Exclusive native handle-relative creation, including the origin stream.
+
+    Hold the parent without delete sharing, create only a single validated
+    basename, and retain the file handle for identity-bound failure cleanup.
+    """
+    import msvcrt
+    from .safe_subfolders import _parts
+
+    if _parts(target.name) != (target.name,):
+        raise ValueError('invalid inbound basename')
+    parent = target.parent
+    expected = os.path.normcase(os.path.normpath(str(parent)))
+    directory = _KERNEL.CreateFileW(str(parent),
+        _FILE_LIST_DIRECTORY | 0x0002 | _FILE_READ_ATTRIBUTES | _SYNCHRONIZE | _READ_CONTROL,
+        3, None, _OPEN_EXISTING,
+        _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT, None)
+    if directory in (None, _INVALID):
+        _win_error('inbound_parent_open')
+    file_handle = None
+    success = False
+    def create_relative(name, root, access, share):
+        buffer = ctypes.create_unicode_buffer(name)
+        size = len(name.encode('utf-16-le'))
+        us = _UnicodeString(size, size+2, ctypes.cast(buffer, wintypes.LPWSTR))
+        oa = _ObjectAttributes(ctypes.sizeof(_ObjectAttributes), root,
+                               ctypes.pointer(us), _OBJ_CASE_INSENSITIVE | _OBJ_DONT_REPARSE,
+                               None, None)
+        handle = wintypes.HANDLE()
+        iosb = _IOStatusBlock()
+        status = _NT.NtCreateFile(ctypes.byref(handle), access, ctypes.byref(oa),
+            ctypes.byref(iosb), None, 0x80, share, _FILE_CREATE,
+            0x40 | _FILE_SYNCHRONOUS_IO_NONALERT | _FILE_FLAG_OPEN_REPARSE_POINT,
+            None, 0)
+        if status != 0:
+            if status & 0xffffffff == _STATUS_OBJECT_NAME_COLLISION:
+                raise FileExistsError(name)
+            raise PermissionError('inbound_native_create_failed:' + hex(status & 0xffffffff))
+        return handle.value
+
+    def check_parent():
+        _tag_check(directory)
+        if _real_name(directory) != expected:
+            _win_error('inbound_parent_changed')
+
+    def write_bytes(handle, chunks):
+        # Duplicate so the original handle remains available for rollback.
+        import _winapi
+        duplicate = _winapi.DuplicateHandle(_winapi.GetCurrentProcess(), handle,
+            _winapi.GetCurrentProcess(), 0, False, _winapi.DUPLICATE_SAME_ACCESS)
+        try:
+            fd = msvcrt.open_osfhandle(duplicate, os.O_WRONLY | os.O_BINARY)
+        except BaseException:
+            _KERNEL.CloseHandle(duplicate)
+            raise
+        with os.fdopen(fd, 'wb') as output:
+            for chunk in chunks:
+                output.write(chunk)
+            output.flush()
+            os.fsync(output.fileno())
+
+    try:
+        check_parent()
+        folded = unicodedata.normalize('NFC', target.name).casefold()
+        if any(unicodedata.normalize('NFC', name).casefold() == folded
+               for name in os.listdir(parent)):
+            raise FileExistsError(target.name)
+        # FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | DELETE | SYNCHRONIZE.
+        # Sharing denies other opens for deletion until marking is complete.
+        file_handle = create_relative(target.name, directory,
+            0x0002 | _FILE_READ_ATTRIBUTES | _DELETE | _SYNCHRONIZE, 3)
+        source.seek(0)
+        write_bytes(file_handle, iter(lambda: source.read(chunk_size), b''))
+        check_parent()
+        if _real_name(file_handle) != os.path.normcase(os.path.normpath(str(target))):
+            _win_error('inbound_file_changed')
+        stream = create_relative(target.name + ':Zone.Identifier', directory,
+                                 0x0002 | _SYNCHRONIZE, 7)
+        try:
+            write_bytes(stream, (b'[ZoneTransfer]\r\nZoneId=3\r\n',))
+        finally:
+            _KERNEL.CloseHandle(stream)
+        check_parent()
+        if _real_name(file_handle) != os.path.normcase(os.path.normpath(str(target))):
+            _win_error('inbound_file_changed')
+        success = True
+    finally:
+        if file_handle is not None:
+            if not success:
+                marker = _DispositionInfo(1)
+                if not _KERNEL.SetFileInformationByHandle(file_handle, _FILE_DISPOSITION_INFO,
+                        ctypes.byref(marker), ctypes.sizeof(marker)):
+                    _KERNEL.CloseHandle(file_handle)
+                    _KERNEL.CloseHandle(directory)
+                    raise PermissionError('inbound_native_rollback_failed')
+            _KERNEL.CloseHandle(file_handle)
+        _KERNEL.CloseHandle(directory)
