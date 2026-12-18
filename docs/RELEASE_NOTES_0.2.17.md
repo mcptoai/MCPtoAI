@@ -21,10 +21,10 @@ Release source: dc51ee5f85038798908a1958914c5bb506692a35.
 ## Browser privacy boundary
 
 - While browser context is active, non-browser tools are blocked before dispatch.
-  **Evidence:** device-agent/mcptoai_agent/browser_context.py:53-59; device-agent/mcptoai_agent/agent.py:603-605.
+  **Evidence:** device-agent/mcptoai_agent/browser_context.py:53-59; device-agent/mcptoai_agent/agent.py:638.
 
 - Browser-derived turns are marked ephemeral and excluded from persistence. Browser tool arguments are hidden from general event projections.
-  **Evidence:** device-agent/mcptoai_agent/agent.py:831-838; device-agent/mcptoai_agent/browser_context.py:61-72.
+  **Evidence:** device-agent/mcptoai_agent/agent.py:814-818,838-842; device-agent/mcptoai_agent/browser_context.py:61-72.
 
 ## Provider schema compatibility
 
