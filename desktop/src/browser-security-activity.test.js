@@ -29,3 +29,14 @@ test('browser Activity follows device recording preference',()=>{
  assert.equal(fs.existsSync(path.join(root,'browser-security-activity.jsonl')),false);
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });
+
+test('network blocks are audited separately from navigation without URL data',()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'mcptoai-egress-activity-'));
+ try{
+  activity.record(root,{action:'egress',reason:'BROWSER_DESTINATION_BLOCKED',origin:'https://secret.example',at:new Date().toISOString()});
+  const [row]=activity.read(root);
+  assert.equal(row.tool_name,'browser_network');assert.equal(row.target_type,'network');
+  assert.equal(row.target_display,'unknown');assert.equal(row.permission_decision,'denied');
+  assert.doesNotMatch(fs.readFileSync(path.join(root,'browser-security-activity.jsonl'),'utf8'),/secret.example|LEAK/);
+ }finally{fs.rmSync(root,{recursive:true,force:true})}
+});

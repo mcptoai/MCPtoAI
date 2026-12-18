@@ -96,7 +96,7 @@ test('F01+F02: real page content reaches only the authorized model and transient
   const blocked=desktopActivity.filter(e=>e.summary==='BROWSER_DESTINATION_BLOCKED');
   assert.ok(blocked.length>=2);
   for(const e of blocked){assert.deepEqual(Object.keys(e).sort(),['activity_id','permission_decision','phase','session_id','summary','target_display','target_type','timestamp_utc','tool_name','turn_id']);
-   assert.equal(e.target_display,'unknown');assert.equal(e.tool_name,'browser_navigation')}
+   assert.equal(e.target_display,'unknown');assert.equal(e.tool_name,'browser_network');assert.equal(e.target_type,'network')}
   // Desktop dosya logu: aynı olayların içeriksiz satırları.
   const desktopLog=path.join(h.main.logDir,'desktop-handover.log');
   assert.ok(files.includes(desktopLog),'Desktop file log exists');

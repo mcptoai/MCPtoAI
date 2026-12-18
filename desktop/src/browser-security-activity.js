@@ -17,9 +17,9 @@ function makeEntry(event){
   const success=SUCCESSES.has(reason);
   if(!success&&!REASONS.has(reason))throw Error('invalid_browser_activity_reason');
   return {
-    activity_id:crypto.randomUUID().replace(/-/g,''),session_id:'desktop_browser',turn_id:'local',tool_name:'browser_navigation',
-    phase:success?'completed':'failed',target_type:success?'session':'url',
-    target_display:success?'unknown':safeOrigin(event.origin),summary:reason,
+    activity_id:crypto.randomUUID().replace(/-/g,''),session_id:'desktop_browser',turn_id:'local',tool_name:event.action==='egress'?'browser_network':'browser_navigation',
+    phase:success?'completed':'failed',target_type:success?'session':event.action==='egress'?'network':'url',
+    target_display:success||event.action==='egress'?'unknown':safeOrigin(event.origin),summary:reason,
     timestamp_utc:new Date(event.at).toISOString(),permission_decision:success?'approved':'denied',
   }
 }
@@ -30,7 +30,7 @@ function project(x){
  // Doğrulama ham alan üzerinde yapılır: 128 karakteri aşan değer kırpılmaz, boş sayılır.
  // Böylece kırpma, geçersiz bir tam URL'yi geçerli bir origin'e dönüştüremez.
  const out={};for(const k of READ_KEYS)out[k]=typeof x[k]==='string'&&x[k].length<=128?x[k]:'';
- out.target_display=out.phase==='completed'?'unknown':safeOrigin(out.target_display);
+ out.target_display=out.phase==='completed'||out.tool_name==='browser_network'?'unknown':safeOrigin(out.target_display);
  if(!/^[a-f0-9]{32}$/.test(out.activity_id))out.activity_id='';
  if(out.session_id!=='desktop_browser')out.session_id='desktop_browser';
  if(out.turn_id!=='local')out.turn_id='local';
@@ -45,9 +45,9 @@ function parseLine(line){
 }
 function read(root){
  let text;try{text=fs.readFileSync(filename(root),'utf8')}catch{return []}
- return text.split('\n').filter(Boolean).slice(-MAX).map(parseLine).filter(x=>x&&x.tool_name==='browser_navigation'&&
-  (x.phase==='failed'&&x.target_type==='url'&&REASONS.has(x.summary)||
-   x.phase==='completed'&&x.target_type==='session'&&SUCCESSES.has(x.summary))).map(project)
+ return text.split('\n').filter(Boolean).slice(-MAX).map(parseLine).filter(x=>x&&
+  (x.phase==='failed'&&(x.tool_name==='browser_navigation'&&x.target_type==='url'||x.tool_name==='browser_network'&&x.target_type==='network')&&REASONS.has(x.summary)||
+   x.tool_name==='browser_navigation'&&x.phase==='completed'&&x.target_type==='session'&&SUCCESSES.has(x.summary))).map(project)
 }
 function recordingEnabled(root){
  if(['0','false','off','no'].includes(String(process.env.MCPTOAI_ACTIVITY_LOG||'').trim().toLowerCase()))return false;

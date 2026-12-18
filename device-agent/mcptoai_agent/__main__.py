@@ -507,8 +507,9 @@ def main() -> None:
                     session.browser_context.taint()
                     return result
                 session._local_browser_invoke=invoke_local_browser if isinstance(turn_id,str) else None
-                from .browser_turn_refs import validated_refs
+                from .browser_turn_refs import validated_refs, validated_notice
                 session._browser_turn_refs=validated_refs(d.get('browser_refs')) if session._local_browser_invoke else ()
+                session._browser_ref_notice=validated_notice(d.get('browser_ref_notice')) if session._local_browser_invoke else None
                 try:
                     images=d.get('images') if isinstance(d.get('images'),list) else []
                     images=images[:8]; total=sum(len(str(x.get('data_url') or '')) for x in images if isinstance(x,dict))
@@ -529,6 +530,7 @@ def main() -> None:
                 finally:
                     session._local_browser_invoke=None
                     session._browser_turn_refs=()
+                    session._browser_ref_notice=None
                 _write_json_stdout({'kind':'turn_done','session_id':sid})
             while True:
                 line=await asyncio.to_thread(sys.stdin.buffer.readline)

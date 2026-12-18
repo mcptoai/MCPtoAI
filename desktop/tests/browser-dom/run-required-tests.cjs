@@ -23,7 +23,7 @@ if(process.platform==='win32'){
 assert.equal(process.platform,'linux','Required kernel-evidence suite must run on Linux');
 const PHASES=[
  {name:'dom-security',expected:53,args:['snapshot.test.cjs','egress.test.cjs','operations.test.cjs','reads.test.cjs','navigate.test.cjs','tabs.test.cjs','takeover.test.cjs','handback.test.cjs','semantic.test.cjs']},
- {name:'privacy-chain',expected:25,args:['--test-concurrency=1','net-guard.test.cjs','adapter-chain-5fd2.test.cjs','privacy-canary-5ff.test.cjs','privacy-harness-scan.test.cjs',
+ {name:'privacy-chain',expected:26,args:['--test-concurrency=1','net-guard.test.cjs','adapter-chain-5fd2.test.cjs','privacy-canary-5ff.test.cjs','privacy-harness-scan.test.cjs',
   'privacy-lifecycle-5fg.test.cjs','privacy-relay-5fg.test.cjs','privacy-errors-model-5fg.test.cjs']},
 ];
 // Gizlilik zinciri gerçek Python Agent'ı ister: sessiz python3 geri dönüşü yok.
@@ -40,11 +40,11 @@ for(const phase of PHASES){
  const count=name=>{const m=out.match(new RegExp('^# '+name+' (\\d+)\\s*$','m'));assert.ok(m,phase.name+': missing TAP count: '+name);return Number(m[1])};
  const c={tests:count('tests'),pass:count('pass'),fail:count('fail'),skipped:count('skipped'),cancelled:count('cancelled'),todo:count('todo')};
  console.log(JSON.stringify({phase:phase.name,...c}));
- assert.equal(r.status,0,phase.name+': test process failed');
+ assert.equal(r.status,0,phase.name+': test process failed '+(r.error?.code||r.signal||''));
  assert.equal(c.tests,phase.expected,phase.name+': required tests missing');
  assert.equal(c.pass,c.tests);assert.equal(c.fail+c.skipped+c.cancelled+c.todo,0);
  for(const k of Object.keys(totals))totals[k]+=c[k];
 }
 console.log(JSON.stringify(totals));
-assert.equal(totals.tests,78,'Required browser tests missing');
-assert.equal(totals.pass,78);
+assert.equal(totals.tests,79,'Required browser tests missing');
+assert.equal(totals.pass,79);

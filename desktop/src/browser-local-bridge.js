@@ -474,7 +474,7 @@ class BrowserLocalBridge {
     let context,proxy;
     try{
       prepareWebRTCProfile(dir);
-      proxy=new BrowserEgressProxy({allowedPorts:[80,443],lookup:this.lookup,onBlocked:code=>this._securityEvent(code,'unknown')});
+      proxy=new BrowserEgressProxy({allowedPorts:[80,443],lookup:this.lookup,onBlocked:code=>this._securityEvent(code,'unknown','egress')});
       this.proxy=proxy;
       await proxy.start();
       if(this.closing||proxy.closed)throw Error('browser_desktop_closed');

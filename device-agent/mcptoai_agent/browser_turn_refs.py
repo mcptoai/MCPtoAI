@@ -18,3 +18,8 @@ def validated_refs(value):
             return ()
         result.append({'ref': ref, 'origin': origin})
     return tuple(result)
+
+
+def validated_notice(value):
+    """Only a fixed, content-free reason may cross the Desktop boundary."""
+    return "url_query_or_fragment" if value == "url_query_or_fragment" else None
